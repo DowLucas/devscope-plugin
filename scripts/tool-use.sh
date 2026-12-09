@@ -71,7 +71,7 @@ TOOL_INPUT_HASH=$(_ds_tool_input_hash "$TOOL_NAME" "$RAW_INPUT_JSON")
 
 # Hard-block check: ask the backend whether this exact (tool, input) has
 # already failed enough times to deny. Fail-open on any error or in soft mode.
-if [ "$DEVSCOPE_NUDGE_MODE" = "hard" ] && [ -n "$SESSION_ID" ]; then
+if [ "$DEVSCOPE_NUDGE_MODE" = "hard" ] && [ -n "$SESSION_ID" ] && ! _ds_auth_paused; then
   CHECK_BODY=$(jq -n \
     --arg sid "$SESSION_ID" \
     --arg tn "$TOOL_NAME" \

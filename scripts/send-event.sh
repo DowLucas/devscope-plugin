@@ -162,7 +162,12 @@ if [ -n "${DEVSCOPE_API_KEY:-}" ]; then
   CURL_CONFIG="header = \"x-api-key: ${DEVSCOPE_API_KEY}\""
 fi
 
-HTTP_CODE=$(echo "$CURL_CONFIG" | curl --config - "${CURL_ARGS[@]}" 2>/dev/null) || true
+if _ds_auth_paused; then
+  # The server rejected this key recently: don't send (see _ds_auth_paused).
+  HTTP_CODE="paused"
+else
+  HTTP_CODE=$(echo "$CURL_CONFIG" | curl --config - "${CURL_ARGS[@]}" 2>/dev/null) || true
+fi
 [ -z "$HTTP_CODE" ] && HTTP_CODE="000"
 
 # DEV-74: persist salt + salt_version from the session.start response so the
@@ -192,7 +197,9 @@ fi
 
 case "$HTTP_CODE" in
   2*)
-    # Backend has it. Try to drain anything queued from earlier outages.
+    # Backend has it (so the key works). Try to drain anything queued from
+    # earlier outages or from a rejected key that has since been replaced.
+    _ds_auth_accepted
     if [ -z "${DEVSCOPE_NO_DRAIN:-}" ]; then
       ( "$SCRIPT_DIR/drain-queue.sh" >/dev/null 2>&1 & ) >/dev/null 2>&1
     fi
@@ -203,6 +210,14 @@ case "$HTTP_CODE" in
     # a queue replay after a backend restart bursts past the limit, and
     # dropping here silently lost those events.
     echo "[devscope] Event delivery rate limited (HTTP 429) by ${DEVSCOPE_URL}; queued for retry" >&2
+    printf '%s' "$EVENT" | _ds_queue_enqueue "$EVENT_ID" || true
+    ;;
+  401|paused)
+    # The API key was rejected. The event is fine, so keep it (the queue's cap
+    # and TTL bound this): once the user sets a working key, the next 2xx
+    # drains it. Must precede 4*, which drops.
+    [ "$HTTP_CODE" = "401" ] && _ds_auth_rejected \
+      && echo "[devscope] API key rejected (HTTP 401) by ${DEVSCOPE_URL}; sending paused, event queued. Run /devscope:setup." >&2
     printf '%s' "$EVENT" | _ds_queue_enqueue "$EVENT_ID" || true
     ;;
   4*)

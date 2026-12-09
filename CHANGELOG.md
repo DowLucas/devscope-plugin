@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.40.0] - 2026-12-09
+
+### Fixed
+- **A rejected API key no longer fails silently, forever.** A wrong or deleted
+  key used to fail on every hook (several requests per tool call) with the
+  error only on a background hook's stderr, which nobody sees; a server behind
+  a brute-force guard then banned the user's IP, dashboard included. Now the
+  first HTTP 401 pauses everything the plugin sends in the background
+  (events, the queue drain, prompt and error recall, the hard-mode nudge
+  check) for 10 minutes (`DEVSCOPE_AUTH_BACKOFF_SEC`), then one call tries
+  again. Events are queued instead of dropped (the queue's usual 1000-event
+  and 24 h limits apply) and are delivered once a working key is set. A new
+  key from `/devscope:setup` lifts the pause at once.
+- **The queue drain kept deleting events on a 401.** It treated a rejected key
+  like a malformed event; it now keeps the queue and pauses.
+
+### Added
+- **`auth-notice.sh`** (SessionStart, UserPromptSubmit; synchronous, reads one
+  local file, no network): tells the user that the server rejected the key and
+  to run `/devscope:setup`, at every session start and once mid-session. Shown
+  to the user only, not to Claude.
+
 ## [0.39.0] - 2026-11-10
 
 ### Changed

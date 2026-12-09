@@ -43,6 +43,7 @@ scripts/
   response-failed.sh   # StopFailure hook
   model-switch.sh      # PostModelSwitch hook
   model-first-use.sh   # SessionStart + PostModelSwitch (sync): first use of a model, asks Claude to offer a CLAUDE.md/memory review
+  auth-notice.sh       # SessionStart + UserPromptSubmit (sync): tells the user the API key was rejected (401)
   permission-denied.sh # PermissionDenied hook
   task-created.sh      # TaskCreated hook
   cwd-changed.sh       # CwdChanged hook
@@ -296,6 +297,18 @@ claude plugin disable devscope@devscope                  # Disable
   and the whole bar everywhere when the field is absent (older plugins).
   The mod parses it in `hooks/voiceBar.ts` and treats a file past its piece's end + 15 s as
   dead; change both sides together.
+
+## Rejected API key (401)
+
+The first 401 writes `~/.cache/devscope/auth-rejected` (`_ds_auth_rejected` in `_helpers.sh`: URL, a hash of
+URL + key, never the key; mode 600). While it matches the current key and is younger than
+`DEVSCOPE_AUTH_BACKOFF_SEC` (600), `_ds_auth_paused` holds back every background call: `send-event.sh` queues
+instead of sending, `drain-queue.sh` does not run (and on a 401 keeps the queue rather than deleting), `_ds_api`
+returns 1, the hard-mode nudge check is skipped. After the backoff one call probes. Any 2xx removes the marker; a
+different key or URL makes it stale, so `/devscope:setup` lifts the pause at once. `auth-notice.sh` prints the
+user-only `systemMessage`. User commands (`_ds_api_get`/`_ds_api_post`) are not paused: they show the 401.
+Why: a bad key otherwise failed on every hook, unseen, until the server's brute-force protection banned the IP.
+Tests: `tests/auth/run.sh`.
 
 ## First use of a model
 

@@ -25,6 +25,7 @@ jobs:
             tests/check-hooks-consistency.sh \
             tests/smoke/run.sh \
             tests/queue/run.sh \
+            tests/auth/run.sh \
             tests/hints/run.sh \
             tests/models/run.sh \
             tests/recall/run.sh \
@@ -48,6 +49,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run queue test (no backend required — uses bundled stub server)
         run: bash tests/queue/run.sh
+
+  auth:
+    name: rejected API key test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run rejected-key tests (no backend required — bundled stub server)
+        run: bash tests/auth/run.sh
 
   hints:
     name: next-step hint test

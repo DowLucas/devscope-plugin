@@ -271,15 +271,82 @@ DEVSCOPE_PREFLIGHT="${DEVSCOPE_PREFLIGHT:-on}"
 # "This error came up before" recall on PostToolUseFailure (error-recall.sh): "on" (default) | "off"
 DEVSCOPE_ERROR_RECALL="${DEVSCOPE_ERROR_RECALL:-on}"
 
+# Rejected API key (HTTP 401). Without this, a wrong or deleted key failed on
+# every background call -- several POSTs per tool call, for as long as Claude
+# Code ran -- and nobody saw it: async hooks' stderr is never shown. A server
+# behind a brute-force guard reads that stream as key guessing and bans the IP,
+# which also locks the user out of the dashboard.
+#
+# A 401 now writes a marker (_ds_auth_rejected) that pauses the background
+# senders (send-event.sh, drain-queue.sh, _ds_api) for DEVSCOPE_AUTH_BACKOFF_SEC
+# (default 600 s); after that one call probes again. auth-notice.sh tells the
+# user. The marker is tied to the URL + a hash of the key (never the key), so a
+# new key from /devscope:setup or another server lifts the pause at once, and
+# any 2xx clears it. User commands (_ds_api_get/_ds_api_post) are never
+# paused: they report the 401 themselves.
+_ds_auth_file() { echo "${XDG_CACHE_HOME:-$HOME/.cache}/devscope/auth-rejected"; }
+_ds_auth_id() { _ds_sha256 "${DEVSCOPE_URL}|${DEVSCOPE_API_KEY:-}" | cut -c1-16; }
+_ds_auth_field() { sed -n "s/^$1=//p" "$(_ds_auth_file)" 2>/dev/null | head -1; }
+
+# True (0) while background calls should be skipped. A marker for another key
+# or server is stale and removed.
+_ds_auth_paused() {
+  local f at
+  f=$(_ds_auth_file)
+  [ -f "$f" ] || return 1
+  if [ "$(_ds_auth_field id)" != "$(_ds_auth_id)" ]; then
+    rm -f "$f" 2>/dev/null
+    return 1
+  fi
+  at=$(_ds_auth_field at)
+  case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - at )) -lt "${DEVSCOPE_AUTH_BACKOFF_SEC:-600}" ]
+}
+
+# Record a 401. Keeps when the rejection started and whether the user was told,
+# as long as it is the same key; written atomically (hooks run in parallel).
+_ds_auth_rejected() {
+  local f first="" notified=0 now
+  f=$(_ds_auth_file)
+  now=$(date +%s)
+  mkdir -p -m 0700 "$(dirname "$f")" 2>/dev/null || return 0
+  if [ -f "$f" ] && [ "$(_ds_auth_field id)" = "$(_ds_auth_id)" ]; then
+    first=$(_ds_auth_field first)
+    notified=$(_ds_auth_field notified)
+  fi
+  ( umask 077
+    printf 'id=%s\nat=%s\nfirst=%s\nnotified=%s\nurl=%s\n' \
+      "$(_ds_auth_id)" "$now" "${first:-$now}" "${notified:-0}" "$DEVSCOPE_URL" > "$f.$$" \
+      && mv -f "$f.$$" "$f" ) 2>/dev/null || rm -f "$f.$$" 2>/dev/null
+  return 0
+}
+
+# A 2xx: the key works, so any rejection is over.
+_ds_auth_accepted() {
+  local f
+  f=$(_ds_auth_file)
+  [ -f "$f" ] && rm -f "$f" 2>/dev/null
+  return 0
+}
+
 # Call the DevScope API from a synchronous hook and print the response body.
 # The API key goes through curl's config on stdin (kept off the process
 # list), the CSRF header is always set, and a short timeout keeps the hook
-# from stalling the session. Non-2xx responses fail.
+# from stalling the session. Non-2xx responses fail, and nothing is sent while
+# a rejected key is paused (see _ds_auth_paused).
 _ds_api() {  # method path [json-body] [max-seconds]
-  local cfg="" args=(-sf -X "$1" "${DEVSCOPE_URL}$2" -H "x-requested-with: devscope-cli" --max-time "${4:-2}")
+  _ds_auth_paused && return 1
+  local cfg="" out code args=(-s -X "$1" "${DEVSCOPE_URL}$2" -H "x-requested-with: devscope-cli" --max-time "${4:-2}" -w '\n%{http_code}')
   [ -n "${DEVSCOPE_API_KEY:-}" ] && cfg="header = \"x-api-key: ${DEVSCOPE_API_KEY}\""
   [ -n "${3:-}" ] && args+=(-H "Content-Type: application/json" -d "$3")
-  printf '%s' "$cfg" | curl --config - "${args[@]}" 2>/dev/null
+  out=$(printf '%s' "$cfg" | curl --config - "${args[@]}" 2>/dev/null) || return 1
+  code=${out##*$'\n'}
+  out=${out%$'\n'*}
+  case "$code" in
+    2*) _ds_auth_accepted; printf '%s' "$out" ;;
+    401) _ds_auth_rejected; return 1 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Next-step hints: "on"/"user" (default, shown to the user only) | "claude"

@@ -27,8 +27,8 @@ MAX_PER_RUN="${DEVSCOPE_DRAIN_BATCH:-50}"
 _ds_queue_lock || exit 0
 trap '_ds_queue_unlock' EXIT INT TERM
 
-# Skip if we're inside a backoff window.
-if ! _ds_queue_backoff_ready; then
+# Skip if we're inside a backoff window, or the server rejected the key.
+if ! _ds_queue_backoff_ready || _ds_auth_paused; then
   exit 0
 fi
 
@@ -60,6 +60,13 @@ while IFS= read -r f; do
     2*)
       rm -f "$f" 2>/dev/null
       sent=$((sent + 1))
+      ;;
+    401)
+      # The key was rejected, not the event: keep the file and every one after
+      # it, and pause (see _ds_auth_paused). Must precede 4*, which deletes --
+      # before this, a bad key emptied the queue one event at a time.
+      _ds_auth_rejected
+      exit 0
       ;;
     429)
       # Rate limited: keep the file, back off and stop the batch. Replaying a
