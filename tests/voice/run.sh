@@ -659,7 +659,8 @@ expected="$(printf '0 %.0s' $(seq 2 "$pieces"))default "
 
 # Fallback sentences: what the prompt wants to do, and how long it has waited.
 ( . "$S/_helpers.sh"; . "$S/voice/lib.sh"
-  act() { _ds_voice_action "$(jq -nc "$1")"; }
+  act() { _ds_voice_action "$(jq -nc "$1")" "${2:-open}"; }
+  std() { act "$1" standard; }
   check() { [ "$2" = "$3" ] && echo "ok   phrase: $1" || echo "FAIL phrase $1: got [$2]"; }
   check description "$(act '{tool_name: "Bash", tool_input: {command: "bun test", description: "Run the test suite."}}')" "run the test suite"
   check acronym "$(act '{tool_name: "Bash", tool_input: {command: "ssh x", description: "SSH into the box"}}')" "SSH into the box"
@@ -669,6 +670,10 @@ expected="$(printf '0 %.0s' $(seq 2 "$pieces"))default "
   check edit "$(act '{tool_name: "Edit", tool_input: {file_path: "/a/b/login.ts"}}')" "edit login.ts"
   check fetch "$(act '{tool_name: "WebFetch", tool_input: {url: "https://www.github.com/x"}}')" "open a page on github.com"
   check connector "$(act '{tool_name: "mcp__claude_ai_Linear__save_issue"}')" "use Linear"
+  check std-description "$(std '{tool_name: "Bash", tool_input: {command: "git push", description: "Push the branch"}}')" "run git"
+  check std-edit "$(std '{tool_name: "Edit", tool_input: {file_path: "/a/b/login.ts"}}')" "edit a ts file"
+  check std-fetch "$(std '{tool_name: "WebFetch", tool_input: {url: "https://secret.example/x"}}')" "open a web page"
+  check std-default "$(_ds_voice_action '{"tool_name":"Bash","tool_input":{"command":"ls","description":"List files"}}')" "run ls"
   check no-tool "$(act '{message: "Claude needs your permission"}')" ""
   check first "$(_ds_voice_template permission web "run git push")" "web wants to run git push."
   check no-action "$(_ds_voice_template permission web "")" "web needs your OK."

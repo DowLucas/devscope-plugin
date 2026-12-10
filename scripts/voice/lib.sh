@@ -584,8 +584,29 @@ _ds_voice_claude_pid() {
 # What a permission prompt wants to do, as words after "wants to": Claude's own
 # description of a Bash command ("run the test suite"), else the program
 # ("run git push"), a file name for edits, a host for fetches. Kept in the local
-# marker for the fallback sentence only; never sent, so private sessions get it too.
-_ds_voice_action() {  # hook-input
+# marker for the fallback sentence. That sentence may still be voiced by the
+# server (voice-audio), so standard mode says no more than its events send: the
+# first word of the command, a file's extension. Private sessions never use the
+# server voice and open mode sends the description anyway, so both get it all.
+_ds_voice_action() {  # hook-input [privacy]
+  if [ "${2:-standard}" = "standard" ]; then
+    local tool sub
+    tool=$(printf '%s' "$1" | jq -r '.tool_name // ""' 2>/dev/null)
+    sub=$(_ds_extract_subcommand "$tool" "$(printf '%s' "$1" | jq -c '.tool_input // {}' 2>/dev/null)")
+    case "$sub" in *[!a-z0-9._+-]*) sub="" ;; esac
+    case "$tool" in
+      "") ;;
+      Bash) printf 'run %s' "${sub:-a command}" ;;
+      Edit|MultiEdit|NotebookEdit) printf 'edit a %s' "${sub:+$sub }file" ;;
+      Write) printf 'write a %s' "${sub:+$sub }file" ;;
+      Read) printf 'read a %s' "${sub:+$sub }file" ;;
+      WebFetch) printf 'open a web page' ;;
+      WebSearch) printf 'search the web' ;;
+      mcp__*) printf 'use %s' "$(printf '%s' "$tool" | awk -F'__' '{print $2}' | sed 's/^claude_ai_//; s/[_-]/ /g')" ;;
+      *) printf 'use %s' "$tool" ;;
+    esac
+    return 0
+  fi
   printf '%s' "$1" | jq -r '
     def clean: gsub("[`*\"_#<>]"; "") | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") | rtrimstr(".");
     def base: split("/") | map(select(. != "")) | last // "";
@@ -648,7 +669,7 @@ _ds_voice_arm() {  # session-id type hook-input
     last=$(printf '%s' "$input" | jq -r '.last_assistant_message // "" | .[:1500]' 2>/dev/null)
   # Local only (never sent): what the fallback sentence says the session wants to do.
   action=""
-  [ "$type" = "permission" ] && action=$(_ds_voice_action "$input")
+  [ "$type" = "permission" ] && action=$(_ds_voice_action "$input" "${DEVSCOPE_PRIVACY:-standard}")
   # Local only (never sent): lets the timer see an approved command running.
   if [ "$type" = "permission" ] && [ "$tool" = "Bash" ]; then
     pid=$(_ds_voice_claude_pid)
