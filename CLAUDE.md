@@ -212,7 +212,11 @@ claude plugin disable devscope@devscope                  # Disable
   was approved and the marker is dropped. When the grace delay passes with the marker
   still there, the timer takes the global speak lock and speaks every due marker: an AI
   sentence from `/api/ai/voice-summary`, or a local template for `private` sessions or when
-  the backend fails; three or more due within 15 s become one sentence. Speech uses the
+  the backend fails; three or more due within 15 s become one sentence. The template says what a permission prompt
+  wants to do (`_ds_voice_action`, stored as `action` in the local marker, never sent): Claude's description
+  of the Bash command, else the program ("run git push"), a file name, a host; reminders say how long it has
+  waited ("has been waiting five minutes to ..."), AI text gets "Still waiting, N minutes now.", and the
+  last one starts "Last reminder.". Speech uses the
   server voice by default (`/api/ai/voice-audio`; the server picks among its named voices: on the
   homelab Chatterbox Turbo on the B580, with Kokoro as fallback; voice.json `model` asks for one by name
   via `/devscope:voice model`, sent as `model`, omitted for the server's default; `model local` sets

@@ -302,7 +302,7 @@ case "${1:-status}" in
   stop) stop ;;
   test)
     echo "Speaking with: $(_ds_voice_engine)"
-    _ds_voice_speak "$(_ds_voice_template permission "$(basename "$PWD")" Bash) This is a DevScope voice test." \
+    _ds_voice_speak "$(_ds_voice_template permission "$(basename "$PWD")" "run a command") This is a DevScope voice test." \
       "${DEVSCOPE_PRIVACY:-standard}" ;;
   setup) setup ;;
   *)

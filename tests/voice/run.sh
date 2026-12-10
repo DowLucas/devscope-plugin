@@ -113,7 +113,7 @@ hook prompt-submit.sh s3 /work/cloud '{hook_event_name: "UserPromptSubmit", prom
 # 4. Private mode: no request, local template.
 configure; reset
 DEVSCOPE_PRIVACY=private hook permission-request.sh s4 /work/secret "$PERM"
-wait_spoken 1 5 && [ "$(spoken)" = "secret needs permission to use Bash." ] && ok "private: template spoken" || bad "private" "$(spoken)"
+wait_spoken 1 5 && [ "$(spoken)" = "secret wants to run the migration." ] && ok "private: template spoken" || bad "private" "$(spoken)"
 [ "$(cat "$DS_VOICE_PRIVACY_LOG")" = "private" ] && ok "private: spoken as private (no server voice)" || bad "private voice" "$(cat "$DS_VOICE_PRIVACY_LOG")"
 paths | grep -q voice-summary && bad "private request" "$(paths | tr '\n' ' ') $(cat "$HOME/.cache/devscope/voice/voice.log")" || ok "private: no summary request"
 
@@ -145,7 +145,7 @@ hook notification.sh s13 /work/cloud '{hook_event_name: "Notification", notifica
 # 6d. Text never starts with an option dash; state is owner-only.
 configure; reset
 DEVSCOPE_PRIVACY=private hook permission-request.sh s14 "/work/-o x" "$PERM"
-wait_spoken 1 5 && [ "$(spoken)" = "o x needs permission to use Bash." ] && ok "leading dash stripped" || bad "dash" "$(spoken)"
+wait_spoken 1 5 && [ "$(spoken)" = "o x wants to run the migration." ] && ok "leading dash stripped" || bad "dash" "$(spoken)"
 [ "$(stat -c %a "$HOME/.cache/devscope/voice" 2>/dev/null || stat -f %Lp "$HOME/.cache/devscope/voice")" = 700 ] && ok "voice dir is 0700" || bad "perms" "$(ls -ld "$HOME/.cache/devscope/voice")"
 
 # 7. Three sessions falling due within the batch window are one sentence,
@@ -161,7 +161,7 @@ configure '.reminder_interval = 0 | .max_reminders = 1'; reset
 DEVSCOPE_PRIVACY=private hook permission-request.sh s8 /work/cloud "$PERM"
 sleep 3; [ "$(lines)" = 1 ] && ok "reminder interval is floored (no back-to-back repeat)" || bad "floor" "$(spoken)"
 wait_spoken 2 8; sleep 1.5
-[ "$(lines)" = 2 ] && [ "$(spoken | sed -n 2p)" = "Still waiting. cloud needs permission to use Bash." ] && ok "one reminder, then stops" || bad "reminder" "$(spoken)"
+[ "$(lines)" = 2 ] && [ "$(spoken | sed -n 2p)" = "Last reminder. cloud has been waiting a minute to run the migration." ] && ok "one reminder, then stops" || bad "reminder" "$(spoken)"
 
 # 9. Muted: nothing until the mute ends.
 configure ".mute_until = $(( $(date +%s) + 3 ))"; reset
@@ -345,7 +345,7 @@ DEVSCOPE_PRIVACY=private hook permission-request.sh l1 /work/cloud "$PERM"
 sleep 3; [ "$(lines)" = 0 ] && ok "locked: announcement held" || bad "held" "$(spoken)"
 [ "$(jq -r .spoken "$PENDING/l1.json")" = 0 ] && ok "locked: no reminder used up" || bad "held count" "$(cat "$PENDING/l1.json")"
 rm -f "$LOCK"
-wait_spoken 1 5 && [ "$(spoken)" = "cloud needs permission to use Bash." ] && ok "unlocked: the announcement is said" || bad "after unlock" "$(spoken)"
+wait_spoken 1 5 && [ "$(spoken)" = "cloud wants to run the migration." ] && ok "unlocked: the announcement is said" || bad "after unlock" "$(spoken)"
 
 # Auto voice skips a reply finished while locked.
 reset; "$S/voice/cli.sh" auto-default on >/dev/null; respond '{"text": "summary"}'; touch "$LOCK"
@@ -565,11 +565,11 @@ rm -f "$STATE"
 configure; reset
 REPO="$TMP/work/secret"; mkdir -p "$REPO"; git -C "$REPO" init -q -b feat/oauth-login 2>/dev/null || { git -C "$REPO" init -q; git -C "$REPO" checkout -q -b feat/oauth-login; }
 DEVSCOPE_PRIVACY=private hook permission-request.sh lab2 "$REPO" "$PERM"
-wait_spoken 1 5 && [ "$(spoken)" = "secret, oauth login. It needs permission to use Bash." ] && ok "labels: private session named from the local branch" || bad "label private" "$(spoken)"
+wait_spoken 1 5 && [ "$(spoken)" = "secret, oauth login. It wants to run the migration." ] && ok "labels: private session named from the local branch" || bad "label private" "$(spoken)"
 paths | grep -q voice-summary && bad "label private request" "$(paths | tr '\n' ' ')" || ok "labels: private branch never sent"
 git -C "$REPO" checkout -q -b main 2>/dev/null; reset
 DEVSCOPE_PRIVACY=private hook permission-request.sh lab3 "$REPO" "$PERM"
-wait_spoken 1 5 && [ "$(spoken)" = "secret needs permission to use Bash." ] && ok "labels: main says nothing, just the project" || bad "label main" "$(spoken)"
+wait_spoken 1 5 && [ "$(spoken)" = "secret wants to run the migration." ] && ok "labels: main says nothing, just the project" || bad "label main" "$(spoken)"
 
 # The batch sentence says "topic in project" so labels' commas do not run together.
 configure '.delays.permission = 3'; reset; rm -rf "$LABELS"; mkdir -p "$LABELS"
@@ -656,6 +656,27 @@ pieces=$(grep -c . "$TMP/curl.log")
 pads=$(jq -r '.pad_ms // "default"' "$TMP/curl.log" | tr '\n' ' ')
 expected="$(printf '0 %.0s' $(seq 2 "$pieces"))default "
 [ "$pieces" -ge 2 ] && [ "$pads" = "$expected" ] && ok "endings: pieces run on, only the last gets trailing silence ($pieces pieces)" || bad "pad" "$pads"
+
+# Fallback sentences: what the prompt wants to do, and how long it has waited.
+( . "$S/_helpers.sh"; . "$S/voice/lib.sh"
+  act() { _ds_voice_action "$(jq -nc "$1")"; }
+  check() { [ "$2" = "$3" ] && echo "ok   phrase: $1" || echo "FAIL phrase $1: got [$2]"; }
+  check description "$(act '{tool_name: "Bash", tool_input: {command: "bun test", description: "Run the test suite."}}')" "run the test suite"
+  check acronym "$(act '{tool_name: "Bash", tool_input: {command: "ssh x", description: "SSH into the box"}}')" "SSH into the box"
+  check program "$(act '{tool_name: "Bash", tool_input: {command: "cd /opt/x && sudo docker compose up -d"}}')" "run docker compose"
+  check env-and-path "$(act '{tool_name: "Bash", tool_input: {command: "FOO=1 /usr/bin/git push origin main"}}')" "run git push"
+  check unreadable "$(act '{tool_name: "Bash", tool_input: {command: "$(x)"}}')" "run a command"
+  check edit "$(act '{tool_name: "Edit", tool_input: {file_path: "/a/b/login.ts"}}')" "edit login.ts"
+  check fetch "$(act '{tool_name: "WebFetch", tool_input: {url: "https://www.github.com/x"}}')" "open a page on github.com"
+  check connector "$(act '{tool_name: "mcp__claude_ai_Linear__save_issue"}')" "use Linear"
+  check no-tool "$(act '{message: "Claude needs your permission"}')" ""
+  check first "$(_ds_voice_template permission web "run git push")" "web wants to run git push."
+  check no-action "$(_ds_voice_template permission web "")" "web needs your OK."
+  check reminder "$(_ds_voice_template permission "api, oauth login" "run git push" 320)" "api, oauth login. It has been waiting five minutes to run git push."
+  check question "$(_ds_voice_template question web "" 50)" "web has been waiting a minute for your answer."
+  check finished "$(_ds_voice_template finished web "" 640)" "web has been done for 11 minutes."
+) > "$TMP/phrases.log"
+while read -r line; do case "$line" in ok*) ok "${line#ok   }" ;; *) bad "${line#FAIL }" "" ;; esac; done < "$TMP/phrases.log"
 
 reset
 echo "---"; echo "$pass passed, $fail failed"

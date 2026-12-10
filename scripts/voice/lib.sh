@@ -581,6 +581,42 @@ _ds_voice_claude_pid() {
 # The start of a Bash command as it appears in the argv of the shell Claude
 # Code runs it in (`... eval '<command>'`): up to the first quote, which the
 # eval escapes, and at most 60 characters.
+# What a permission prompt wants to do, as words after "wants to": Claude's own
+# description of a Bash command ("run the test suite"), else the program
+# ("run git push"), a file name for edits, a host for fetches. Kept in the local
+# marker for the fallback sentence only; never sent, so private sessions get it too.
+_ds_voice_action() {  # hook-input
+  printf '%s' "$1" | jq -r '
+    def clean: gsub("[`*\"_#<>]"; "") | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") | rtrimstr(".");
+    def base: split("/") | map(select(. != "")) | last // "";
+    def lowerfirst: if test("^[A-Z][a-z]") then (.[:1] | ascii_downcase) + .[1:] else . end;
+    def program:
+      [ split("\n")[0] | splits("&&|\\|\\||;|\\|") | ltrimstr(" ") | select(length > 0) | select(test("^cd( |$)") | not) ][0] // ""
+      | split(" ") | map(select(length > 0))
+      | until((.[0] // "") | test("^([A-Za-z_][A-Za-z0-9_]*=|sudo$|env$|time$|nohup$|exec$|command$)") | not; .[1:])
+      | if length == 0 then ""
+        else (.[0] | base | ascii_downcase) as $p
+        | if ($p | test("^(git|docker|bun|npm|pnpm|yarn|cargo|go|kubectl|systemctl|gh|make|uv|pip|terraform)$"))
+             and ((.[1] // "") | test("^[a-z][a-z-]*$"))
+          then "\($p) \(.[1])" else $p end
+        end
+      | select(test("^[a-z0-9][a-z0-9._+-]*( [a-z-]+)?$"));
+    .tool_name as $t | (.tool_input // {}) as $in
+    | if $t == "Bash" then
+        (($in.description // "" | clean | lowerfirst | select(test("^[A-Za-z]")) | .[:100]) //
+         ($in.command // "" | program | "run \(.)") // "run a command")
+      elif $t == "Edit" or $t == "MultiEdit" or $t == "NotebookEdit" then
+        ($in.file_path // $in.notebook_path // "" | base | clean | select(length > 0) | "edit \(.)") // "edit a file"
+      elif $t == "Write" then ($in.file_path // "" | base | clean | select(length > 0) | "write \(.)") // "write a file"
+      elif $t == "Read" then ($in.file_path // "" | base | clean | select(length > 0) | "read \(.)") // "read a file"
+      elif $t == "WebFetch" then
+        ($in.url // "" | capture("^[a-z]+://(?<h>[^/:?#]+)").h | ltrimstr("www.") | "open a page on \(.)") // "open a web page"
+      elif $t == "WebSearch" then "search the web"
+      elif ($t // "") | startswith("mcp__") then ($t | split("__")[1] | sub("^claude_ai_"; "") | gsub("[_-]"; " ") | "use \(.)")
+      elif ($t // "") != "" then "use \($t)"
+      else "" end' 2>/dev/null
+}
+
 _ds_voice_command_needle() {
   printf '%s' "$1" | jq -r '.tool_input.command // "" | split("\n")[0] | split("\u0027")[0] | .[:60]' 2>/dev/null
 }
@@ -599,7 +635,7 @@ _ds_voice_tool_started() {  # marker-file
 }
 
 _ds_voice_arm() {  # session-id type hook-input
-  local sid="$1" type="$2" input="$3" m tool cwd last eid tmp pid="" match=""
+  local sid="$1" type="$2" input="$3" m tool cwd last eid tmp pid="" match="" action
   m=$(_ds_voice_marker "$sid")
   tool=$(printf '%s' "$input" | jq -r '.tool_name // ""' 2>/dev/null)
   # The same block reported twice (hook plus notification) keeps its timer.
@@ -610,6 +646,9 @@ _ds_voice_arm() {  # session-id type hook-input
   last=""
   [ "${DEVSCOPE_PRIVACY:-standard}" = "open" ] && \
     last=$(printf '%s' "$input" | jq -r '.last_assistant_message // "" | .[:1500]' 2>/dev/null)
+  # Local only (never sent): what the fallback sentence says the session wants to do.
+  action=""
+  [ "$type" = "permission" ] && action=$(_ds_voice_action "$input")
   # Local only (never sent): lets the timer see an approved command running.
   if [ "$type" = "permission" ] && [ "$tool" = "Bash" ]; then
     pid=$(_ds_voice_claude_pid)
@@ -623,11 +662,11 @@ _ds_voice_arm() {  # session-id type hook-input
     --arg project "$(basename "${cwd:-session}")" --arg branch "$(_ds_voice_branch "$cwd")" \
     --arg detail "$(_ds_voice_detail "$type" "$tool" "$input")" \
     --arg last "$last" --arg privacy "${DEVSCOPE_PRIVACY:-standard}" \
-    --arg pid "$pid" --arg match "$match" \
+    --arg pid "$pid" --arg match "$match" --arg action "$action" \
     --argjson now "$(date +%s)" \
     '{eventId: $eid, sessionId: $sid, dsSessionId: $dsid, type: $type, tool: $tool, project: $project, branch: $branch,
       detail: $detail, lastMessage: $last, privacy: $privacy, armedAt: $now, spoken: 0,
-      claudePid: $pid, match: $match}' \
+      claudePid: $pid, match: $match, action: $action}' \
     > "$tmp" && mv "$tmp" "$m" || { rm -f "$tmp"; return 0; }
   _ds_voice_spawn "$DS_VOICE_LIB_DIR/timer.sh" "$sid" "$eid"
 }
@@ -690,22 +729,44 @@ _ds_voice_due() {  # marker-file now
 
 # --- Announcing ---
 
-_ds_voice_template() {  # type name tool
+# The local sentence, for private sessions or when the server cannot write one.
+# A reminder says how long the session has waited, so it does not sound like a repeat.
+_ds_voice_template() {  # type name [action] [seconds waited; empty for the first announcement]
   # A name with a topic ("api-service, oauth login") is said first, on its own.
-  local who="$2"
+  local who="$2" action="${3:-}" mins=""
+  [ -n "${4:-}" ] && mins=$(_ds_voice_minutes "$4")
   case "$2" in *", "*) printf '%s. ' "$2"; who="It" ;; esac
-  case "$1" in
-    permission) printf '%s needs permission%s.' "$who" "${3:+ to use $3}" ;;
-    question) printf '%s has a question for you.' "$who" ;;
-    failed) printf '%s stopped with an error.' "$who" ;;
-    *) printf '%s is done and waiting for you.' "$who" ;;
-  esac
+  if [ -z "$mins" ]; then
+    case "$1" in
+      permission) if [ -n "$action" ]; then printf '%s wants to %s.' "$who" "$action"
+                  else printf '%s needs your OK.' "$who"; fi ;;
+      question) printf '%s has a question for you.' "$who" ;;
+      failed) printf '%s stopped with an error.' "$who" ;;
+      *) printf '%s is done and waiting for you.' "$who" ;;
+    esac
+  else
+    case "$1" in
+      permission) if [ -n "$action" ]; then printf '%s has been waiting %s to %s.' "$who" "$mins" "$action"
+                  else printf '%s has been waiting %s for your OK.' "$who" "$mins"; fi ;;
+      question) printf '%s has been waiting %s for your answer.' "$who" "$mins" ;;
+      failed) printf '%s stopped with an error %s ago.' "$who" "$mins" ;;
+      *) printf '%s has been done for %s.' "$who" "$mins" ;;
+    esac
+  fi
+}
+
+# "a minute", "two minutes", "15 minutes": seconds rounded to whole minutes.
+_ds_voice_minutes() {  # seconds
+  local m=$((($1 + 30) / 60))
+  [ "$m" -ge 1 ] || m=1
+  [ "$m" -eq 1 ] && { printf 'a minute'; return; }
+  printf '%s minutes' "$(_ds_voice_count_word "$m")"
 }
 
 # The sentence for one marker: an AI summary unless the session is private or
 # the backend is unreachable, then the local template.
 _ds_voice_text() {
-  local f="$1" type tool privacy spoken body text="" sid
+  local f="$1" type tool privacy spoken body text="" sid waited
   read -r type privacy spoken < <(jq -r '"\(.type) \(.privacy) \(.spoken)"' "$f" 2>/dev/null) || return 1
   tool=$(jq -r '.tool' "$f" 2>/dev/null)
   sid=$(jq -r '.dsSessionId // .sessionId // ""' "$f" 2>/dev/null)
@@ -716,8 +777,14 @@ _ds_voice_text() {
        | with_entries(select(.value != "" and .value != null))' "$f" 2>/dev/null)
     text=$(_ds_voice_summary "$body" "$sid")
   fi
-  [ -n "$text" ] || text=$(_ds_voice_template "$type" "$(_ds_voice_name "$f")" "$tool")
-  [ "$spoken" -gt 0 ] 2>/dev/null && text="Still waiting. $text"
+  if [ "$spoken" -gt 0 ] 2>/dev/null; then
+    waited=$(( $(date +%s) - $(jq -r '.armedAt // 0' "$f" 2>/dev/null) ))
+    if [ -n "$text" ]; then text="Still waiting, $(_ds_voice_minutes "$waited") now. $text"
+    else text=$(_ds_voice_template "$type" "$(_ds_voice_name "$f")" "$(jq -r '.action // ""' "$f" 2>/dev/null)" "$waited"); fi
+    [ "$spoken" -ge "$(_ds_voice_int .max_reminders "$DS_VOICE_MAX_REMINDERS")" ] && text="Last reminder. $text"
+  else
+    [ -n "$text" ] || text=$(_ds_voice_template "$type" "$(_ds_voice_name "$f")" "$(jq -r '.action // ""' "$f" 2>/dev/null)")
+  fi
   printf '%s' "$text"
 }
 
