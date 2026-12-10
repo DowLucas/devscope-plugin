@@ -735,10 +735,14 @@ _ds_voice_due() {  # marker-file now
   local f="$1" now="$2" armed type spoken since interval
   read -r armed type spoken < <(jq -r '"\(.armedAt) \(.type) \(.spoken)"' "$f" 2>/dev/null) || return 1
   [ -n "$spoken" ] || return 1
-  # Age counts from the end of a mute, so muting postpones rather than drops.
+  # A mute silences everything: what was waiting when it ran out is dropped,
+  # not caught up on. (Unmuting early sets mute_until to 0 and keeps it.)
   since=$(_ds_voice_int .mute_until 0)
-  [ "$since" -gt "$armed" ] || since=$armed
-  if [ $((now - since)) -ge "$DS_VOICE_STALE_SEC" ]; then
+  if [ "$since" -gt "$armed" ] && [ "$now" -ge "$since" ]; then
+    rm -f "$f"
+    return 1
+  fi
+  if [ $((now - armed)) -ge "$DS_VOICE_STALE_SEC" ]; then
     rm -f "$f"
     return 1
   fi
@@ -829,6 +833,7 @@ _ds_voice_bump() {  # marker-file event-id
 _ds_voice_announce_due() {
   local now f due eid text names n i privacy
   local -a files=() eids=() soon=() soon_eids=()
+  _ds_voice_muted && return 0
   now=$(date +%s)
   for f in "$DS_VOICE_PENDING"/*.json; do
     [ -f "$f" ] || continue
@@ -900,7 +905,7 @@ _ds_voice_any_waiting() {  # check-running marker:event-id...
 # own. It gets its own TMPDIR (ann/<pid>, pruned once that pid is gone), so a
 # cut or a killed timer leaves no audio file behind.
 _ds_voice_speak_announcement() {  # text privacy marker:event-id...
-  local text="$1" privacy="$2" pid tmpd d pids n=0
+  local text="$1" privacy="$2" pid tmpd d pids n=0 why
   shift 2
   for d in "$DS_VOICE_DIR/ann/"*; do
     [ -d "$d" ] && ! kill -0 "${d##*/}" 2>/dev/null && rm -rf "$d"
@@ -915,13 +920,14 @@ _ds_voice_speak_announcement() {  # text privacy marker:event-id...
     sleep 0.2
     n=$((n + 1))
     # The process check (ps) once a second, the marker check every time.
-    _ds_voice_any_waiting "$(( n % 5 == 0 ))" "$@" && continue
+    if _ds_voice_muted; then why=muted
+    else _ds_voice_any_waiting "$(( n % 5 == 0 ))" "$@" && continue; why=answered; fi
     # Listed before the group goes, while the tree still hangs together.
     pids=$(_ds_voice_tree "$pid")
     kill -TERM -- "-$pid" 2>/dev/null
     # shellcheck disable=SC2086
     kill -TERM $pids 2>/dev/null
-    _ds_voice_log "answered: announcement cut short"
+    _ds_voice_log "$why: announcement cut short"
     break
   done
   wait "$pid" 2>/dev/null

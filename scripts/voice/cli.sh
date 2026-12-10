@@ -2,7 +2,7 @@
 # /devscope:voice — turn the voice announcer and auto voice (a spoken summary of every reply) on/off,
 # mute, test, stop speech, install the Piper voice; `say` speaks text from
 # stdin (/devscope:voice explain).
-# Usage: cli.sh [status|on|off|mute <30s|15m|1h>|unmute|test|setup|finished on|off|auto [on|off]|auto-default [on|off]|speed [slow|normal|fast|<0.5-2>]|verbosity [explain|auto] [short|normal|long]|when-locked [quiet|play]|model [name|local|default]|stop|say]
+# Usage: cli.sh [status|on|off|mute <30s|15m|1h|off>|unmute|test|setup|finished on|off|auto [on|off]|auto-default [on|off]|speed [slow|normal|fast|<0.5-2>]|verbosity [explain|auto] [short|normal|long]|when-locked [quiet|play]|model [name|local|default]|stop|say]
 set -uo pipefail
 VOICE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
@@ -30,7 +30,7 @@ status() {
   echo "Verbosity: explain $(_ds_voice_verbosity explain), auto $(_ds_voice_verbosity auto)"
   echo "Screen: $(_ds_voice_screen_locked && echo locked || echo unlocked); when locked: $(_ds_voice_conf .when_locked quiet)"
   mute=$(_ds_voice_int .mute_until 0)
-  [ "$mute" -gt "$(date +%s)" ] && echo "Muted for $(( (mute - $(date +%s) + 59) / 60 )) more min"
+  [ "$mute" -gt "$(date +%s)" ] && echo "Muted for $(mute_left) more"
   pending=$(find "$DS_VOICE_PENDING" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   echo "Sessions waiting on you: $pending"
   echo "Settings: $DS_VOICE_CONFIG"
@@ -49,7 +49,7 @@ auto_privacy_note() {
   else
     echo "The reply is sent to your DevScope server to summarize; nothing is stored."
   fi
-  if _ds_voice_muted; then echo "Note: voice is muted; run '/devscope:voice unmute'."; fi
+  if _ds_voice_muted; then echo "Note: voice is muted; run '/devscope:mute off'."; fi
 }
 
 auto() {
@@ -196,6 +196,10 @@ say() {
   local text job pid
   text=$(cat)
   [ -n "${text//[[:space:]]/}" ] || { echo "Nothing to say."; return 1; }
+  if _ds_voice_muted; then
+    echo "Muted for $(mute_left): not spoken. Unmute with '/devscope:mute off'."
+    return 0
+  fi
   if [ "$(_ds_voice_engine)" = "none" ]; then
     echo "No voice available. Run '/devscope:setup' (server voice) or '/devscope:voice setup' (Piper)."
     return 0
@@ -230,14 +234,49 @@ stop() {
   echo "Stopped ($n speaking)."
 }
 
+# "30s", "15m", "1h", "1h30m", "2 hours", "90" (minutes) -> seconds.
 to_seconds() {
-  case "$1" in
-    *[0-9]s) echo "${1%s}" ;;
-    *[0-9]m) echo $(( ${1%m} * 60 )) ;;
-    *[0-9]h) echo $(( ${1%h} * 3600 )) ;;
-    *[0-9]) echo $(( $1 * 60 )) ;;
-    *) return 1 ;;
+  local d total=0 n u
+  d=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+  [ -n "$d" ] || return 1
+  case "$d" in *[!0-9]*) ;; *) echo $((10#$d * 60)); return 0 ;; esac
+  while [ -n "$d" ]; do
+    [[ "$d" =~ ^([0-9]+)(seconds|second|secs|sec|s|minutes|minute|mins|min|m|hours|hour|hrs|hr|h)(.*)$ ]] || return 1
+    n=$((10#${BASH_REMATCH[1]})) u=${BASH_REMATCH[2]} d=${BASH_REMATCH[3]}
+    case "$u" in s*) total=$((total + n)) ;; m*) total=$((total + n * 60)) ;; h*) total=$((total + n * 3600)) ;; esac
+  done
+  [ "$total" -gt 0 ] && [ "$total" -le 604800 ] || return 1
+  echo "$total"
+}
+
+# How long the mute still runs, in words: "45 min", "2 h 10 min".
+mute_left() {
+  local left=$(( $(_ds_voice_int .mute_until 0) - $(date +%s) ))
+  [ "$left" -gt 0 ] || { echo "0 min"; return; }
+  left=$(( (left + 59) / 60 ))
+  if [ "$left" -ge 60 ]; then echo "$((left / 60)) h$([ $((left % 60)) -gt 0 ] && echo " $((left % 60)) min")"
+  else echo "$left min"; fi
+}
+
+# Silence everything (announcements, auto voice, explanations) for a while,
+# cutting off whatever is speaking now. Nothing is caught up on afterwards.
+mute() {
+  local secs until
+  case "${1:-}" in
+    off|unmute|0) unmute; return ;;
+    status) if _ds_voice_muted; then echo "Muted for $(mute_left) more."; else echo "Not muted."; fi; return ;;
   esac
+  secs=$(to_seconds "${*:-1h}") || { echo "Usage: mute <30s|15m|1h|1h30m> (or 'off')"; return 1; }
+  _ds_voice_set --argjson t $(( $(date +%s) + secs )) '.mute_until = $t'
+  stop >/dev/null
+  until=$(date -d "@$(( $(date +%s) + secs ))" +%H:%M 2>/dev/null || date -r $(( $(date +%s) + secs )) +%H:%M 2>/dev/null)
+  echo "Muted for $(mute_left)${until:+, until $until}. Everything is silent: announcements, auto voice and explanations."
+  echo "Prompts that come up meanwhile are not announced afterwards. Unmute with '/devscope:mute off'."
+}
+
+unmute() {
+  _ds_voice_set '.mute_until = 0'
+  echo "Unmuted. Anything still waiting will be announced."
 }
 
 setup() {
@@ -279,13 +318,8 @@ case "${1:-status}" in
     _ds_voice_set '.enabled = false'
     rm -f "$DS_VOICE_PENDING"/*.json 2>/dev/null
     echo "Voice announcer: off" ;;
-  mute)
-    secs=$(to_seconds "${2:-1h}") || { echo "Usage: mute <30s|15m|1h>"; exit 1; }
-    _ds_voice_set --argjson t $(( $(date +%s) + secs )) '.mute_until = $t'
-    echo "Muted for ${2:-1h}. Anything still waiting is announced when the mute ends." ;;
-  unmute)
-    _ds_voice_set '.mute_until = 0'
-    echo "Unmuted." ;;
+  mute) shift; mute "$@" ;;
+  unmute) unmute ;;
   finished)
     case "${2:-}" in
       on) _ds_voice_set '.announce_finished = true'; echo "Finished turns will be announced." ;;
@@ -301,11 +335,12 @@ case "${1:-status}" in
   say) say ;;
   stop) stop ;;
   test)
+    if _ds_voice_muted; then echo "Muted for $(mute_left): not spoken. Unmute with '/devscope:mute off'."; exit 0; fi
     echo "Speaking with: $(_ds_voice_engine)"
     _ds_voice_speak "$(_ds_voice_template permission "$(basename "$PWD")" "run a command") This is a DevScope voice test." \
       "${DEVSCOPE_PRIVACY:-standard}" ;;
   setup) setup ;;
   *)
-    echo "Usage: /devscope:voice [status|on|off|mute <30s|15m|1h>|unmute|test|setup|finished on|off|auto [on|off]|auto-default [on|off]|speed [slow|normal|fast|<0.5-2>]|verbosity [explain|auto] [short|normal|long]|when-locked [quiet|play]|model [name|local|default]|stop]"
+    echo "Usage: /devscope:voice [status|on|off|mute <30s|15m|1h|off>|unmute|test|setup|finished on|off|auto [on|off]|auto-default [on|off]|speed [slow|normal|fast|<0.5-2>]|verbosity [explain|auto] [short|normal|long]|when-locked [quiet|play]|model [name|local|default]|stop]"
     exit 1 ;;
 esac

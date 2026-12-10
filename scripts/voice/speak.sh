@@ -60,6 +60,7 @@ case "${1:-}" in
     DS_VOICE_PROGRESS_SESSION=$(jq -r '.sessionId // ""' "$JOB" 2>/dev/null)
     export DS_VOICE_PROGRESS_PROJECT DS_VOICE_PROGRESS_SESSION
     speak_job() {
+      _ds_voice_muted && { _ds_voice_log "muted: explanation not spoken"; return 0; }
       _ds_voice_log "speak explanation ($(jq -r '.text | length' "$JOB" 2>/dev/null) chars)"
       _ds_voice_speak_long "$(jq -r '.text' "$JOB" 2>/dev/null)" "$(jq -r '.privacy' "$JOB" 2>/dev/null)"
       _ds_voice_progress_done
