@@ -523,7 +523,8 @@ wait "$SPK" 2>/dev/null || true
 out=$("$S/voice/cli.sh" on); printf '%s' "$out" | grep -q "Voice announcer: on" && ok "cli on prints status" || bad "cli on" ""
 "$S/voice/cli.sh" mute 15m >/dev/null; [ "$(jq -r .mute_until "$CONF")" -gt $(( $(date +%s) + 890 )) ] && ok "cli mute 15m" || bad "mute" "$(cat "$CONF")"
 "$S/voice/cli.sh" mute soon >/dev/null && bad "bad duration" "accepted" || ok "cli rejects a bad duration"
-for d in "1h30m:5400" "2 hours:7200" "90:5400" "45s:45" "1H:3600"; do
+"$S/voice/cli.sh" mute 10081 >/dev/null && bad "bare minutes over 7 days" "accepted" || ok "cli rejects bare minutes over 7 days"
+for d in "1h30m:5400" "2 hours:7200" "90:5400" "10080:604800" "45s:45" "1H:3600"; do
   "$S/voice/cli.sh" mute "${d%%:*}" >/dev/null
   left=$(( $(jq -r .mute_until "$CONF") - $(date +%s) ))
   [ "$left" -ge $(( ${d##*:} - 5 )) ] && [ "$left" -le "${d##*:}" ] && ok "cli mute ${d%%:*}" || bad "mute ${d%%:*}" "$left"

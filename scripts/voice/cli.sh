@@ -239,7 +239,8 @@ to_seconds() {
   local d total=0 n u
   d=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
   [ -n "$d" ] || return 1
-  case "$d" in *[!0-9]*) ;; *) echo $((10#$d * 60)); return 0 ;; esac
+  # A bare number is minutes.
+  case "$d" in *[!0-9]*) ;; *) d="${d}m" ;; esac
   while [ -n "$d" ]; do
     [[ "$d" =~ ^([0-9]+)(seconds|second|secs|sec|s|minutes|minute|mins|min|m|hours|hour|hrs|hr|h)(.*)$ ]] || return 1
     n=$((10#${BASH_REMATCH[1]})) u=${BASH_REMATCH[2]} d=${BASH_REMATCH[3]}
@@ -336,9 +337,8 @@ case "${1:-status}" in
   stop) stop ;;
   test)
     if _ds_voice_muted; then echo "Muted for $(mute_left): not spoken. Unmute with '/devscope:mute off'."; exit 0; fi
-    echo "Speaking with: $(_ds_voice_engine)"
-    _ds_voice_speak "$(_ds_voice_template permission "$(basename "$PWD")" "run a command") This is a DevScope voice test." \
-      "${DEVSCOPE_PRIVACY:-standard}" ;;
+    # Through speak.sh like an explanation, so stop and mute can cut it off.
+    printf '%s This is a DevScope voice test.' "$(_ds_voice_template permission "$(basename "$PWD")" "run a command")" | say ;;
   setup) setup ;;
   *)
     echo "Usage: /devscope:voice [status|on|off|mute <30s|15m|1h|off>|unmute|test|setup|finished on|off|auto [on|off]|auto-default [on|off]|speed [slow|normal|fast|<0.5-2>]|verbosity [explain|auto] [short|normal|long]|when-locked [quiet|play]|model [name|local|default]|stop]"
