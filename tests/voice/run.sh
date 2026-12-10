@@ -163,11 +163,30 @@ sleep 3; [ "$(lines)" = 1 ] && ok "reminder interval is floored (no back-to-back
 wait_spoken 2 8; sleep 1.5
 [ "$(lines)" = 2 ] && [ "$(spoken | sed -n 2p)" = "Last reminder. cloud has been waiting a minute to run the migration." ] && ok "one reminder, then stops" || bad "reminder" "$(spoken)"
 
-# 9. Muted: nothing until the mute ends.
+# 9. Muted: nothing during the mute, and nothing caught up on after it.
 configure ".mute_until = $(( $(date +%s) + 3 ))"; reset
 DEVSCOPE_PRIVACY=private hook permission-request.sh s9 /work/cloud "$PERM"
 sleep 2; [ "$(lines)" = 0 ] && ok "muted: silent" || bad "mute" "$(spoken)"
-wait_spoken 1 5 && ok "announced when the mute ends" || bad "after mute" "nothing"
+sleep 4; [ "$(lines)" = 0 ] && [ ! -f "$PENDING/s9.json" ] && ok "muted: not announced when the mute ends" || bad "after mute" "$(spoken)"
+# Unmuting early keeps what still waits.
+configure ".mute_until = $(( $(date +%s) + 600 ))"; reset
+DEVSCOPE_PRIVACY=private hook permission-request.sh s9b /work/cloud "$PERM"
+sleep 2; "$S/voice/cli.sh" mute off >/dev/null
+due=$( . "$S/_helpers.sh"; . "$S/voice/lib.sh"; _ds_voice_due "$PENDING/s9b.json" "$(( $(date +%s) + 60 ))" )
+[ -f "$PENDING/s9b.json" ] && [ -n "$due" ] && ok "mute off: what still waits is kept for announcing" || bad "unmute" "dropped"
+# Muting mid-announcement cuts it short.
+configure; reset; rm -f "$TL" "$VLOG"
+DS_VOICE_TIMELINE="$TL" DS_VOICE_TEST_SPEAK_SEC=4 DEVSCOPE_PRIVACY=private hook permission-request.sh s9c /work/cloud "$PERM"
+if wait_started; then
+  "$S/voice/cli.sh" mute 10m >/dev/null
+  sleep 1.5
+  ! grep -q '^end' "$TL" && grep -q 'muted: announcement cut short' "$VLOG" \
+    && ok "mute mid-announcement: speech cut short" || bad "mute cut" "$(cat "$TL"; cat "$VLOG")"
+else bad "mute cut" "announcement never started"; fi
+out=$(echo "Hello there." | "$S/voice/cli.sh" say)
+[[ "$out" == Muted* ]] && [ -z "$(ls "$HOME/.cache/devscope/voice/say/" 2>/dev/null)" ] && ok "muted: explanation not spoken" || bad "say muted" "$out"
+out=$("$S/voice/cli.sh" test); [[ "$out" == Muted* ]] && ok "muted: test not spoken" || bad "test muted" "$out"
+"$S/voice/cli.sh" mute off >/dev/null
 
 # 10. Disabled: no markers at all; stale markers are dropped.
 jq -n '{enabled: false}' > "$CONF"; reset
@@ -504,6 +523,15 @@ wait "$SPK" 2>/dev/null || true
 out=$("$S/voice/cli.sh" on); printf '%s' "$out" | grep -q "Voice announcer: on" && ok "cli on prints status" || bad "cli on" ""
 "$S/voice/cli.sh" mute 15m >/dev/null; [ "$(jq -r .mute_until "$CONF")" -gt $(( $(date +%s) + 890 )) ] && ok "cli mute 15m" || bad "mute" "$(cat "$CONF")"
 "$S/voice/cli.sh" mute soon >/dev/null && bad "bad duration" "accepted" || ok "cli rejects a bad duration"
+"$S/voice/cli.sh" mute 10081 >/dev/null && bad "bare minutes over 7 days" "accepted" || ok "cli rejects bare minutes over 7 days"
+for d in "1h30m:5400" "2 hours:7200" "90:5400" "10080:604800" "45s:45" "1H:3600"; do
+  "$S/voice/cli.sh" mute "${d%%:*}" >/dev/null
+  left=$(( $(jq -r .mute_until "$CONF") - $(date +%s) ))
+  [ "$left" -ge $(( ${d##*:} - 5 )) ] && [ "$left" -le "${d##*:}" ] && ok "cli mute ${d%%:*}" || bad "mute ${d%%:*}" "$left"
+done
+[[ "$("$S/voice/cli.sh" mute status)" == "Muted for "* ]] && ok "mute status" || bad "mute status" ""
+"$S/voice/cli.sh" mute off >/dev/null; [ "$(jq -r .mute_until "$CONF")" = 0 ] && ok "mute off" || bad "mute off" "$(cat "$CONF")"
+"$S/voice/cli.sh" mute 15m >/dev/null
 [[ "$("$S/voice/cli.sh" status)" == *"Auto voice: off in this session; new sessions: off"* ]] && ok "status shows auto voice" || bad "status auto" "$("$S/voice/cli.sh" status | grep Auto)"
 [[ "$("$S/voice/cli.sh" status)" == *"Verbosity: explain normal, auto normal"* ]] && ok "status shows verbosity" || bad "status verbosity" ""
 "$S/voice/cli.sh" verbosity short >/dev/null

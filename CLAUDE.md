@@ -19,6 +19,7 @@ hooks/
 commands/
   setup.md             # /devscope:setup slash command definition
   voice.md             # /devscope:voice (explain/auto/speed/on/off/mute/stop/test/setup)
+  mute.md              # /devscope:mute <30m|1h|1h30m|off|status>: silence all voice for a while
   backfill-usage.md    # /devscope:backfill-usage (exact usage for past sessions)
 scripts/
   _helpers.sh          # Shared helpers (config loading, SHA256, timestamps)
@@ -232,6 +233,11 @@ claude plugin disable devscope@devscope                  # Disable
   *and* every pid in the tree listed beforehand (`_ds_voice_tree`), since GNU `timeout` around the
   player makes a group of its own. Speech gets `TMPDIR=voice/ann/<timer-pid>`, pruned when that pid
   is dead, so a cut or a killed timer leaves no WAV behind. Log line: `answered: announcement cut short`.
+- **Mute** (`/devscope:mute`, `cli.sh mute`; voice.json `mute_until`): silences everything. Setting it runs
+  `stop` (speak.sh speakers), and `_ds_voice_speak_announcement` cuts an announcement when it sees the mute;
+  `speak.sh` skips replies and explanations, `cli.sh say`/`test` refuse. Markers armed before `mute_until` are
+  dropped by `_ds_voice_due` once it passes (no catch-up); `mute off` sets 0 and keeps them (the timer notices
+  within `DS_VOICE_MAX_SLEEP`).
 - **Speech queue** (`_ds_voice_with_lock`): every speaker (timer announcements, `speak.sh`
   replies and explanations) writes `queue/<ns>-<pid>`; the oldest ticket whose pid is alive is
   next, and the lock (flock, or on macOS a `speak.lock.d/pid` taken over only when that pid is
