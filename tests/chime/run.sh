@@ -116,15 +116,18 @@ is "a prompt only the notification reports chimes" "$(chimed)" "double double do
 hook prompt-submit.sh d2 '{hook_event_name: "UserPromptSubmit", prompt: "go on"}'
 [ ! -e "$VOICE/chimed/d2" ] && ok "a new prompt settles it" || bad "settle" "$(cat "$VOICE/chimed/d2")"
 
-# The same for claims that replace an old one, in one shell each for a tight race.
-fresh; mkdir -p "$VOICE/chimed"; won=""
+# The same for claims that replace an old one. Waits for its own pids, in this
+# shell: a bare `wait` in $( ) looped forever in CI on a job of the parent shell.
+fresh; mkdir -p "$VOICE/chimed"; : > "$TMP/won"
 for i in 1 2 3 4 5 6 7 8; do
   echo "$(( $(date +%s) - 60 )) permission Bash:1" > "$VOICE/chimed/old$i"
-  won="$won$( for _ in 1 2 3 4 5; do
-    ( . "$S/_helpers.sh"; . "$S/voice/lib.sh"; _ds_voice_chime_claim "old$i" permission Bash:2 0 && printf x ) &
-  done; wait )"
+  claims=()
+  for _ in 1 2 3 4 5; do
+    ( . "$S/_helpers.sh"; . "$S/voice/lib.sh"; _ds_voice_chime_claim "old$i" permission Bash:2 0 && echo "$i" >> "$TMP/won" ) & claims+=($!)
+  done
+  wait "${claims[@]}" || true
 done
-is "prompts at the same moment after an old one: one claim each" "$won" "xxxxxxxx"
+is "prompts at the same moment after an old one: one claim each" "$(tr '\n' ' ' < "$TMP/won")" "1 2 3 4 5 6 7 8 "
 [ -z "$(find "$VOICE/chimed" -name '*.lock')" ] && ok "no lock is left behind" || bad "lock" "$(ls "$VOICE/chimed")"
 mkdir "$VOICE/chimed/old1.lock"; touch -d '5 minutes ago' "$VOICE/chimed/old1.lock"
 echo "1 permission Bash:1" > "$VOICE/chimed/old1"
