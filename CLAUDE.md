@@ -19,6 +19,8 @@ hooks/
 commands/
   setup.md             # /devscope:setup slash command definition
   voice.md             # /devscope:voice (explain/auto/speed/on/off/mute/stop/test/setup)
+  mute.md              # /devscope:mute <30m|1h|1h30m|off|status>: silence all voice for a while
+  chime.md             # /devscope:chime: a sound when a session needs you or finishes, one per kind
   backfill-usage.md    # /devscope:backfill-usage (exact usage for past sessions)
 scripts/
   _helpers.sh          # Shared helpers (config loading, SHA256, timestamps)
@@ -50,7 +52,7 @@ scripts/
   directory-added.sh   # DirectoryAdded hook
   setup-hook.sh        # Setup hook (plugin init/maintenance)
   setup.sh             # Interactive setup (used by install.sh) — NOT a hook
-  voice/               # Voice: lib.sh (arm/clear/announce, auto voice, long speech), timer.sh, speak.sh, cli.sh
+  voice/               # Voice: lib.sh (arm/clear/announce, auto voice, long speech), timer.sh, speak.sh, cli.sh; chimes/*.wav (written by make_chimes.py)
 install.sh             # One-liner installer with gum UI
 mods/devscope-live/    # Second plugin: a Claude Code mod (see below)
 docs/specs/            # Design specs
@@ -232,6 +234,23 @@ claude plugin disable devscope@devscope                  # Disable
   *and* every pid in the tree listed beforehand (`_ds_voice_tree`), since GNU `timeout` around the
   player makes a group of its own. Speech gets `TMPDIR=voice/ann/<timer-pid>`, pruned when that pid
   is dead, so a cut or a killed timer leaves no WAV behind. Log line: `answered: announcement cut short`.
+- **Mute** (`/devscope:mute`, `cli.sh mute`; voice.json `mute_until`): silences everything, chimes included. Setting it runs
+  `stop` (speak.sh speakers), and `_ds_voice_speak_announcement` cuts an announcement when it sees the mute;
+  `speak.sh` skips replies and explanations, `cli.sh say`/`test` refuse. Markers armed before `mute_until` are
+  dropped by `_ds_voice_due` once it passes (no catch-up); `mute off` sets 0 and keeps them (the timer notices
+  within `DS_VOICE_MAX_SLEEP`).
+- **Chimes** (`/devscope:chime`, `cli.sh chime`; opt-in): `_ds_voice_on_chime_event` runs on every event before the
+  announcer and auto voice, independent of both, and plays `permission` / `question` / `finished` / `failed` at once
+  through a detached `speak.sh chime <file>`, outside the speech queue (it may sound over speech). On or off per window
+  in `chime/<claude-pid>`, default voice.json `chime.default`; auto voice uses the same `_ds_voice_window_*` helpers.
+  `chime.<type>` is a name in `scripts/voice/chimes/`, a macOS system sound, an absolute path or `off`; unset means
+  `_ds_voice_chime_default`, and so does a file that is gone. `chime.volume` is separate from `playback_volume`.
+  Claude Code reports one prompt several times (AskUserQuestion: PreToolUse, PermissionRequest and a notification), so
+  `chimed/<session>` (`<epoch> <type> <call>`, created with noclobber, replaced under `<session>.lock`; `call` is the
+  tool plus a checksum of its input, since PermissionRequest has no `tool_use_id`) is claimed first: a notification
+  only chimes when there is no claim, a question once until it is answered, permission prompts once per 3 s, by time and not until
+  answered because no hook fires on approval and a second prompt may come while the approved command still runs.
+  aplay plays a non-WAV file as noise, so with aplay only WAV is accepted. Tests: `tests/chime/run.sh` (fake `paplay`).
 - **Speech queue** (`_ds_voice_with_lock`): every speaker (timer announcements, `speak.sh`
   replies and explanations) writes `queue/<ns>-<pid>`; the oldest ticket whose pid is alive is
   next, and the lock (flock, or on macOS a `speak.lock.d/pid` taken over only when that pid is

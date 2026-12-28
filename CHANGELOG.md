@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.43.0] - 2026-12-28
+
+### Added
+- **Chimes: `/devscope:chime`.** A short sound the moment a session needs you or
+  finishes, a different one for each: a permission prompt, a question, a
+  finished turn, a failed turn. On or off per session, like auto voice
+  (`/devscope:chime`), with `default on|off` for new sessions. Pick sounds with
+  `/devscope:chime <permission|question|finished|failed> <sound|off|default>`:
+  eight are included, macOS system sounds work by name, and so does the path of
+  your own file. `test` plays them, `volume` is separate from the voice. Works
+  without the announcer or auto voice, without a server, and in `private` mode.
+
+### Changed
+- `/devscope:mute` silences chimes as well.
+
 ## [0.40.0] - 2026-12-09
 
 ### Fixed

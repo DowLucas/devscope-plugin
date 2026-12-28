@@ -1,11 +1,13 @@
 # shellcheck shell=bash
 # Voice: the announcer, which speaks when a Claude Code session has been
 # waiting on the user past a grace delay; auto voice, a spoken summary of every
-# finished turn; and long speech for /devscope:voice explain. Sourced (after
+# finished turn; chimes, a short sound the moment a session wants the user or
+# finishes; and long speech for /devscope:voice explain. Sourced (after
 # _helpers.sh) by send-event.sh, which arms and clears on every hook event, by
 # timer.sh, which waits and announces, by speak.sh, which speaks replies and
-# explanations, and by cli.sh (/devscope:voice). Opt-in: the announcer stays
-# silent until voice.json says enabled, auto voice until speak_replies.
+# explanations and plays chimes, and by cli.sh (/devscope:voice,
+# /devscope:chime). Opt-in: the announcer stays silent until voice.json says
+# enabled, auto voice until speak_replies, chimes until chime.default.
 #
 # State under ~/.cache/devscope/voice/:
 #   pending/<session>.json  one marker per blocked session. Later activity from
@@ -24,6 +26,10 @@
 #                           reply is not summarized on top of it.
 #   auto/<claude-pid>       "on" or "off": auto voice for that Claude Code
 #                           window (/devscope:voice auto), over the default.
+#   chime/<claude-pid>      the same for chimes (/devscope:chime).
+#   chimed/<session>        the prompt this session last chimed for, "<epoch>
+#                           <type> <call>", so one prompt chimes once although
+#                           several hooks report it. Answering removes it.
 #   speakers/<pid>          running speak.sh processes, for /devscope:voice stop.
 #   progress.json           what the speaking speak.sh is doing, for the
 #                           devscope-live mod's progress bar; `sessionId` says
@@ -94,12 +100,18 @@ DS_VOICE_LONG_MAX=5000
 # How much of Claude's reply is sent for a summary (the server takes 4000).
 DS_VOICE_REPLY_HEAD=2800
 DS_VOICE_REPLY_TAIL=1100
+# Permission prompts of one session this close together (parallel tool calls)
+# share one chime.
+DS_VOICE_CHIME_REPEAT=3
+# A chime is a short sound: a longer file of the user's own is cut here.
+DS_VOICE_CHIME_TIMEOUT=10
 
 # State and log can hold summaries of the user's work: keep them owner-only.
 _ds_voice_mkdirs() {
   ( umask 077; mkdir -p "$DS_VOICE_PENDING" "$DS_VOICE_DIR/replies" "$DS_VOICE_DIR/say" \
       "$DS_VOICE_DIR/spoke" "$DS_VOICE_DIR/speakers" "$DS_VOICE_DIR/auto" "$DS_VOICE_DIR/labels" "$DS_VOICE_DIR/queue" \
-      "$DS_VOICE_DIR/sessions" "$DS_VOICE_DIR/prompted" "$DS_VOICE_DIR/last" ) 2>/dev/null
+      "$DS_VOICE_DIR/sessions" "$DS_VOICE_DIR/prompted" "$DS_VOICE_DIR/last" \
+      "$DS_VOICE_DIR/chime" "$DS_VOICE_DIR/chimed" ) 2>/dev/null
 }
 
 # --- Session labels ---
@@ -227,39 +239,42 @@ _ds_voice_enabled() {
   [ -f "$DS_VOICE_CONFIG" ] && [ "$(_ds_voice_conf .enabled false)" = "true" ]
 }
 
-# Auto voice is per Claude Code window (its claude process, so it survives
-# /clear): /devscope:voice auto writes auto/<pid>. Windows without one follow
-# the default, voice.json `speak_replies` (/devscope:voice auto-default).
-_ds_voice_auto_default_on() {
-  [ -f "$DS_VOICE_CONFIG" ] && [ "$(_ds_voice_conf .speak_replies false)" = "true" ]
+# Auto voice and chimes are per Claude Code window (its claude process, so the
+# setting survives /clear): /devscope:voice auto writes auto/<pid>,
+# /devscope:chime writes chime/<pid>. Windows without one follow the default,
+# voice.json `speak_replies` (auto-default) or `chime.default` (chime default).
+_ds_voice_window_default_on() {  # auto|chime
+  local key=.speak_replies
+  [ "$1" = chime ] && key=.chime.default
+  [ -f "$DS_VOICE_CONFIG" ] && [ "$(_ds_voice_conf "$key" false)" = "true" ]
 }
 
-_ds_voice_auto_file() {
+_ds_voice_window_file() {  # auto|chime
   local pid
   pid=$(_ds_voice_claude_pid)
-  [ -n "$pid" ] && printf '%s/auto/%s' "$DS_VOICE_DIR" "$pid"
+  [ -n "$pid" ] && printf '%s/%s/%s' "$DS_VOICE_DIR" "$1" "$pid"
 }
 
 # This window's own setting: on, off, or nothing (follows the default).
-_ds_voice_auto_session() {
+_ds_voice_window_setting() {  # auto|chime
   local f
-  f=$(_ds_voice_auto_file)
+  f=$(_ds_voice_window_file "$1")
   [ -n "$f" ] && [ -f "$f" ] && head -c 3 "$f" | tr -cd 'onf'
 }
 
-# Whether auto voice is on for the calling window.
-_ds_voice_replies_on() {
-  case "$(_ds_voice_auto_session)" in
+# Whether auto voice or chimes are on for the calling window.
+_ds_voice_window_on() {  # auto|chime
+  case "$(_ds_voice_window_setting "$1")" in
     on) return 0 ;;
     off) return 1 ;;
   esac
-  _ds_voice_auto_default_on
+  _ds_voice_window_default_on "$1"
 }
 
 # Forget the setting of windows that have closed.
-_ds_voice_auto_prune() {
+_ds_voice_window_prune() {  # auto|chime
   local f
-  for f in "$DS_VOICE_DIR/auto/"*; do
+  for f in "$DS_VOICE_DIR/$1/"*; do
     [ -f "$f" ] || continue
     kill -0 "$(basename "$f")" 2>/dev/null || rm -f "$f"
   done
@@ -375,6 +390,7 @@ _ds_voice_marker() {
 
 # Arm or clear from one hook event. Arguments: DevScope event type, raw hook input.
 _ds_voice_on_event() {
+  _ds_voice_on_chime_event "$1" "$2"
   [ "$1" = prompt.submit ] && _ds_voice_note_session "$2"
   _ds_voice_on_reply_event "$1" "$2"
   _ds_voice_enabled || return 0
@@ -417,13 +433,152 @@ _ds_voice_on_event() {
   return 0
 }
 
+# --- Chimes (/devscope:chime) ---
+
+# What a chime can be for, and the sound each has until the user picks another.
+DS_VOICE_CHIME_TYPES="permission question finished failed"
+_ds_voice_chime_default() {  # type
+  case "$1" in
+    permission) printf double ;;
+    question) printf rise ;;
+    finished) printf resolve ;;
+    failed) printf fall ;;
+  esac
+}
+
+# The sound set for a type: a name, a path, or "off".
+_ds_voice_chime_sound() { _ds_voice_conf ".chime.$1" "$(_ds_voice_chime_default "$1")"; }
+
+_ds_voice_chime_volume() { _ds_voice_num .chime.volume 1 0.1 3; }
+
+# The file for a sound: one of ours (chimes/), a macOS system sound by name, or
+# the path of any sound file. Fails when there is none this computer can play.
+_ds_voice_chime_file() {  # sound
+  local f="" d
+  case "$1" in
+    ""|off) return 1 ;;
+    /*) f="$1" ;;
+    */*) return 1 ;;
+    *) for d in "$DS_VOICE_LIB_DIR/chimes/$1.wav" "/System/Library/Sounds/$1.aiff"; do
+         [ -f "$d" ] && { f="$d"; break; }
+       done ;;
+  esac
+  [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
+  # aplay plays anything that is not a WAV file as raw samples: loud noise.
+  [ "$(_ds_voice_player)" != aplay ] || [ "$(head -c 4 "$f" 2>/dev/null)" = RIFF ] || return 1
+  printf '%s' "$f"
+}
+
+# Play a type's chime now, detached. Silent like speech: while muted and, unless
+# `when_locked: play`, while the screen is locked (nothing is caught up on).
+_ds_voice_chime() {  # type
+  local sound file
+  sound=$(_ds_voice_chime_sound "$1")
+  [ "$sound" != off ] || return 0
+  _ds_voice_muted && return 0
+  _ds_voice_can_play || return 0
+  if ! file=$(_ds_voice_chime_file "$sound"); then
+    _ds_voice_log "chime $1: cannot play '$sound', using the default"
+    file=$(_ds_voice_chime_file "$(_ds_voice_chime_default "$1")") || return 0
+  fi
+  _ds_voice_spawn "$DS_VOICE_LIB_DIR/speak.sh" chime "$file"
+}
+
+# Which tool call a hook is about, to tell the end of one Bash command from
+# another's still waiting prompt. PermissionRequest has no tool_use_id, so it is
+# the tool and a checksum of its input; a question is known by its tool alone,
+# since its input comes back with the answers added.
+_ds_voice_chime_call() {  # tool hook-input
+  case "$1" in
+    ""|AskUserQuestion) printf '%s' "$1" ;;
+    *) printf '%s:%s' "$1" "$(printf '%s' "$2" | jq -cS '.tool_input // {}' 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+  esac
+}
+
+# Claim a prompt's chime. Fails when it already had one: Claude Code reports a
+# question through two hooks and a notification, a permission prompt through a
+# hook and a notification some seconds later.
+_ds_voice_chime_claim() {  # session-id type call from-notification(0|1)
+  local f now at type rc=1
+  f="$DS_VOICE_DIR/chimed/$(_ds_voice_safe "$1")"
+  now=$(date +%s)
+  _ds_voice_mkdirs
+  # Left by sessions that died without SessionEnd.
+  find "$DS_VOICE_DIR/chimed" -type f -mtime +1 -delete 2>/dev/null || true
+  # noclobber: of two hooks running at once, one creates the file.
+  ( umask 077; set -C; printf '%s %s %s\n' "$now" "$2" "$3" > "$f" ) 2>/dev/null && return 0
+  [ "$4" = 0 ] || return 1
+  # Replacing an earlier claim: one hook at a time. Whoever finds the lock taken
+  # came at the same moment as the one that holds it, and shares its chime.
+  if ! mkdir "$f.lock" 2>/dev/null; then
+    # Left by a hook that was killed in between.
+    [ -z "$(find "$f.lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$f.lock" 2>/dev/null
+    return 1
+  fi
+  at="" type=""
+  read -r at type _ 2>/dev/null < "$f"
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  if [ "$type" != "$2" ] || { [ "$type" != question ] && [ $((now - at)) -ge "$DS_VOICE_CHIME_REPEAT" ]; }; then
+    ( umask 077; printf '%s %s %s\n' "$now" "$2" "$3" > "$f" ) 2>/dev/null && rc=0
+  fi
+  rmdir "$f.lock" 2>/dev/null
+  return "$rc"
+}
+
+# Chime from one hook event, at once: the announcer's grace delay is for speech.
+# Runs on every event, so whatever cannot chime returns before any process starts.
+_ds_voice_on_chime_event() {  # event-type hook-input
+  local et="$1" input="$2" type="" note=0 sid tool f="" claimed=""
+  case "$et" in
+    permission.request|notification) ;;
+    tool.start) case "$input" in *'"AskUserQuestion"'*) type=question ;; *) return 0 ;; esac ;;
+    elicitation.request) type=question ;;
+    response.complete) type=finished ;;
+    response.failed) type=failed ;;
+    tool.complete|tool.fail|prompt.submit|prompt.expansion|elicitation.response|permission.denied|session.end)
+      # Only settles what chimed before; usually nothing has.
+      for f in "$DS_VOICE_DIR/chimed/"*; do break; done
+      [ -e "$f" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
+  [ -n "$sid" ] || return 0
+  f="$DS_VOICE_DIR/chimed/$(_ds_voice_safe "$sid")"
+  tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
+  case "$et" in
+    permission.request) [ "$tool" = AskUserQuestion ] && type=question || type=permission ;;
+    tool.start) [ "$tool" = AskUserQuestion ] || return 0 ;;
+    notification)
+      note=1
+      case "$(printf '%s' "$input" | jq -r '.notification_type // empty' 2>/dev/null)" in
+        permission_prompt) type=permission ;;
+        elicitation_dialog) type=question ;;
+        idle_prompt) rm -f "$f"; return 0 ;;
+        *) return 0 ;;
+      esac ;;
+    tool.complete|tool.fail)
+      # Another call finishing in parallel does not answer the prompt.
+      read -r _ _ claimed 2>/dev/null < "$f"
+      [ -n "$claimed" ] && [ "$claimed" != "$(_ds_voice_chime_call "$tool" "$input")" ] || rm -f "$f"
+      return 0 ;;
+    response.complete|response.failed) rm -f "$f" ;;
+    elicitation.request) ;;
+    *) rm -f "$f"; return 0 ;;
+  esac
+  _ds_voice_window_on chime || return 0
+  case "$type" in
+    permission|question) _ds_voice_chime_claim "$sid" "$type" "$(_ds_voice_chime_call "$tool" "$input")" "$note" || return 0 ;;
+  esac
+  _ds_voice_chime "$type"
+}
+
 # --- Auto voice (/devscope:voice auto on): reply summaries ---
 
 # Independent of the announcer: on every finished turn, queue Claude's reply
 # for speak.sh to summarize and speak. A turn that already spoke an explanation
 # (/devscope:voice explain) is not summarized on top of it.
 _ds_voice_on_reply_event() {  # event-type hook-input
-  _ds_voice_replies_on || return 0
+  _ds_voice_window_on auto || return 0
   local et="$1" input="$2" sid pid eid job tmp cwd privacy="${DEVSCOPE_PRIVACY:-standard}" last="" background=true
   case "$et" in
     prompt.submit|response.complete) ;;
@@ -735,10 +890,14 @@ _ds_voice_due() {  # marker-file now
   local f="$1" now="$2" armed type spoken since interval
   read -r armed type spoken < <(jq -r '"\(.armedAt) \(.type) \(.spoken)"' "$f" 2>/dev/null) || return 1
   [ -n "$spoken" ] || return 1
-  # Age counts from the end of a mute, so muting postpones rather than drops.
+  # A mute silences everything: what was waiting when it ran out is dropped,
+  # not caught up on. (Unmuting early sets mute_until to 0 and keeps it.)
   since=$(_ds_voice_int .mute_until 0)
-  [ "$since" -gt "$armed" ] || since=$armed
-  if [ $((now - since)) -ge "$DS_VOICE_STALE_SEC" ]; then
+  if [ "$since" -gt "$armed" ] && [ "$now" -ge "$since" ]; then
+    rm -f "$f"
+    return 1
+  fi
+  if [ $((now - armed)) -ge "$DS_VOICE_STALE_SEC" ]; then
     rm -f "$f"
     return 1
   fi
@@ -829,6 +988,7 @@ _ds_voice_bump() {  # marker-file event-id
 _ds_voice_announce_due() {
   local now f due eid text names n i privacy
   local -a files=() eids=() soon=() soon_eids=()
+  _ds_voice_muted && return 0
   now=$(date +%s)
   for f in "$DS_VOICE_PENDING"/*.json; do
     [ -f "$f" ] || continue
@@ -900,7 +1060,7 @@ _ds_voice_any_waiting() {  # check-running marker:event-id...
 # own. It gets its own TMPDIR (ann/<pid>, pruned once that pid is gone), so a
 # cut or a killed timer leaves no audio file behind.
 _ds_voice_speak_announcement() {  # text privacy marker:event-id...
-  local text="$1" privacy="$2" pid tmpd d pids n=0
+  local text="$1" privacy="$2" pid tmpd d pids n=0 why
   shift 2
   for d in "$DS_VOICE_DIR/ann/"*; do
     [ -d "$d" ] && ! kill -0 "${d##*/}" 2>/dev/null && rm -rf "$d"
@@ -915,13 +1075,14 @@ _ds_voice_speak_announcement() {  # text privacy marker:event-id...
     sleep 0.2
     n=$((n + 1))
     # The process check (ps) once a second, the marker check every time.
-    _ds_voice_any_waiting "$(( n % 5 == 0 ))" "$@" && continue
+    if _ds_voice_muted; then why=muted
+    else _ds_voice_any_waiting "$(( n % 5 == 0 ))" "$@" && continue; why=answered; fi
     # Listed before the group goes, while the tree still hangs together.
     pids=$(_ds_voice_tree "$pid")
     kill -TERM -- "-$pid" 2>/dev/null
     # shellcheck disable=SC2086
     kill -TERM $pids 2>/dev/null
-    _ds_voice_log "answered: announcement cut short"
+    _ds_voice_log "$why: announcement cut short"
     break
   done
   wait "$pid" 2>/dev/null
@@ -1069,21 +1230,26 @@ _ds_voice_run() {
   fi
 }
 
-# Plays at the playback volume; aplay has no volume option.
-_ds_voice_play() {  # wav
-  local p vol
-  vol=$(_ds_voice_playback_volume)
+# The audio player this computer has, or nothing.
+_ds_voice_player() {
+  local p
   for p in paplay pw-play aplay afplay; do
-    command -v "$p" >/dev/null 2>&1 || continue
-    case "$p" in
-      paplay) _ds_voice_run paplay --volume="$(awk -v v="$vol" 'BEGIN { printf "%d", v * 65536 }')" "$1" ;;
-      pw-play) _ds_voice_run pw-play --volume "$vol" "$1" ;;
-      afplay) _ds_voice_run afplay -v "$vol" "$1" ;;
-      *) _ds_voice_run "$p" "$1" ;;
-    esac >/dev/null 2>&1
-    return
+    command -v "$p" >/dev/null 2>&1 && { printf '%s' "$p"; return 0; }
   done
   return 1
+}
+
+# Plays at the playback volume unless given one; aplay has no volume option.
+_ds_voice_play() {  # file [volume]
+  local p vol="${2:-}"
+  p=$(_ds_voice_player) || return 1
+  [ -n "$vol" ] || vol=$(_ds_voice_playback_volume)
+  case "$p" in
+    paplay) _ds_voice_run paplay --volume="$(awk -v v="$vol" 'BEGIN { printf "%d", v * 65536 }')" "$1" ;;
+    pw-play) _ds_voice_run pw-play --volume "$vol" "$1" ;;
+    afplay) _ds_voice_run afplay -v "$vol" "$1" ;;
+    *) _ds_voice_run "$p" "$1" ;;
+  esac >/dev/null 2>&1
 }
 
 _ds_voice_piper() {

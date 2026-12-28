@@ -3,8 +3,11 @@
 # that queued it (both return at once). Waits its turn on the global speak
 # lock, so it never talks over the announcer or another session, and while it
 # holds the lock writes progress.json for the devscope-live mod's bar.
+# Chimes are the exception: they play at once, over speech if need be, since a
+# chime that waits for a long explanation to end says nothing any more.
 # Usage: speak.sh reply <session-id> <event-id>
 #        speak.sh say <job-file>
+#        speak.sh chime <sound-file>...
 set -uo pipefail
 VOICE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
@@ -60,11 +63,23 @@ case "${1:-}" in
     DS_VOICE_PROGRESS_SESSION=$(jq -r '.sessionId // ""' "$JOB" 2>/dev/null)
     export DS_VOICE_PROGRESS_PROJECT DS_VOICE_PROGRESS_SESSION
     speak_job() {
+      _ds_voice_muted && { _ds_voice_log "muted: explanation not spoken"; return 0; }
       _ds_voice_log "speak explanation ($(jq -r '.text | length' "$JOB" 2>/dev/null) chars)"
       _ds_voice_speak_long "$(jq -r '.text' "$JOB" 2>/dev/null)" "$(jq -r '.privacy' "$JOB" 2>/dev/null)"
       _ds_voice_progress_done
     }
     _ds_voice_with_lock speak_job
     rm -f "$JOB" ;;
+  chime)
+    shift
+    DS_VOICE_SPEAK_TIMEOUT=$DS_VOICE_CHIME_TIMEOUT
+    VOLUME=$(_ds_voice_chime_volume)
+    while [ $# -gt 0 ]; do
+      # Muted or locked since this was started.
+      if _ds_voice_muted || ! _ds_voice_can_play; then break; fi
+      _ds_voice_play "$1" "$VOLUME" || _ds_voice_log "chime: $(_ds_voice_player || echo "no audio player") failed on $1"
+      shift
+      [ $# -eq 0 ] || sleep 0.4
+    done ;;
 esac
 exit 0

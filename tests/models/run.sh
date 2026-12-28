@@ -74,10 +74,12 @@ check "switch to a seen model is silent" EMPTY "$(switch claude-sonnet-5-5 claud
 
 # No seen file yet and the first thing seen is a switch: the model switched
 # from is the baseline, the one switched to is new.
-rm -f "$SEEN"
+rm -f "$SEEN"; reset_hits
 out=$(switch claude-opus-5-5 claude-haiku-5-5 | "$HOOK")
 check "switch with no baseline still announces the new model" "claude-haiku-5-5" "$(printf '%s' "$out" | jq -r .systemMessage)"
 check "switch with no baseline records both" "claude-opus-5-5 claude-haiku-5-5" "$(tr '\n' ' ' < "$SEEN")"
+# Its event is sent detached: let it land before reset_hits, or it is read as the next case's.
+wait_event || true
 
 reset_hits
 out=$(start claude-new-1 s7 | DEVSCOPE_HINTS=off "$HOOK")
