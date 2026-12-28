@@ -28,7 +28,7 @@
 #                           window (/devscope:voice auto), over the default.
 #   chime/<claude-pid>      the same for chimes (/devscope:chime).
 #   chimed/<session>        the prompt this session last chimed for, "<epoch>
-#                           <type> <tool>", so one prompt chimes once although
+#                           <type> <call>", so one prompt chimes once although
 #                           several hooks report it. Answering removes it.
 #   speakers/<pid>          running speak.sh processes, for /devscope:voice stop.
 #   progress.json           what the speaking speak.sh is doing, for the
@@ -484,11 +484,22 @@ _ds_voice_chime() {  # type
   _ds_voice_spawn "$DS_VOICE_LIB_DIR/speak.sh" chime "$file"
 }
 
+# Which tool call a hook is about, to tell the end of one Bash command from
+# another's still waiting prompt. PermissionRequest has no tool_use_id, so it is
+# the tool and a checksum of its input; a question is known by its tool alone,
+# since its input comes back with the answers added.
+_ds_voice_chime_call() {  # tool hook-input
+  case "$1" in
+    ""|AskUserQuestion) printf '%s' "$1" ;;
+    *) printf '%s:%s' "$1" "$(printf '%s' "$2" | jq -cS '.tool_input // {}' 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+  esac
+}
+
 # Claim a prompt's chime. Fails when it already had one: Claude Code reports a
 # question through two hooks and a notification, a permission prompt through a
 # hook and a notification some seconds later.
-_ds_voice_chime_claim() {  # session-id type tool from-notification(0|1)
-  local f now at type
+_ds_voice_chime_claim() {  # session-id type call from-notification(0|1)
+  local f now at type rc=1
   f="$DS_VOICE_DIR/chimed/$(_ds_voice_safe "$1")"
   now=$(date +%s)
   _ds_voice_mkdirs
@@ -497,12 +508,21 @@ _ds_voice_chime_claim() {  # session-id type tool from-notification(0|1)
   # noclobber: of two hooks running at once, one creates the file.
   ( umask 077; set -C; printf '%s %s %s\n' "$now" "$2" "$3" > "$f" ) 2>/dev/null && return 0
   [ "$4" = 0 ] || return 1
-  read -r at type _ 2>/dev/null < "$f" || return 1
-  if [ "$type" = "$2" ]; then
-    [ "$type" != question ] || return 1
-    case "$at" in *[!0-9]*) ;; *) [ $((now - at)) -ge "$DS_VOICE_CHIME_REPEAT" ] || return 1 ;; esac
+  # Replacing an earlier claim: one hook at a time. Whoever finds the lock taken
+  # came at the same moment as the one that holds it, and shares its chime.
+  if ! mkdir "$f.lock" 2>/dev/null; then
+    # Left by a hook that was killed in between.
+    [ -z "$(find "$f.lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$f.lock" 2>/dev/null
+    return 1
   fi
-  ( umask 077; printf '%s %s %s\n' "$now" "$2" "$3" > "$f" ) 2>/dev/null
+  at="" type=""
+  read -r at type _ 2>/dev/null < "$f"
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  if [ "$type" != "$2" ] || { [ "$type" != question ] && [ $((now - at)) -ge "$DS_VOICE_CHIME_REPEAT" ]; }; then
+    ( umask 077; printf '%s %s %s\n' "$now" "$2" "$3" > "$f" ) 2>/dev/null && rc=0
+  fi
+  rmdir "$f.lock" 2>/dev/null
+  return "$rc"
 }
 
 # Chime from one hook event, at once: the announcer's grace delay is for speech.
@@ -537,9 +557,9 @@ _ds_voice_on_chime_event() {  # event-type hook-input
         *) return 0 ;;
       esac ;;
     tool.complete|tool.fail)
-      # Another tool finishing in parallel does not answer the prompt.
+      # Another call finishing in parallel does not answer the prompt.
       read -r _ _ claimed 2>/dev/null < "$f"
-      [ -n "$claimed" ] && [ "$claimed" != "$tool" ] || rm -f "$f"
+      [ -n "$claimed" ] && [ "$claimed" != "$(_ds_voice_chime_call "$tool" "$input")" ] || rm -f "$f"
       return 0 ;;
     response.complete|response.failed) rm -f "$f" ;;
     elicitation.request) ;;
@@ -547,7 +567,7 @@ _ds_voice_on_chime_event() {  # event-type hook-input
   esac
   _ds_voice_window_on chime || return 0
   case "$type" in
-    permission|question) _ds_voice_chime_claim "$sid" "$type" "$tool" "$note" || return 0 ;;
+    permission|question) _ds_voice_chime_claim "$sid" "$type" "$(_ds_voice_chime_call "$tool" "$input")" "$note" || return 0 ;;
   esac
   _ds_voice_chime "$type"
 }

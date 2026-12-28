@@ -31,18 +31,20 @@ cli() { "$S/voice/cli.sh" chime "$@"; }
 hook() {  # script session extra-json
   jq -n --arg s "$2" "{session_id: \$s, cwd: \"/work/cloud\"} + $3" | "$S/$1" >/dev/null 2>&1
 }
-fresh() { rm -rf "$VOICE/chimed"; : > "$PLAYED"; }
-# What played since `fresh`, by name. Chimes start detached: the bell started
-# last is the fence, everything asked for before it has started by then.
-chimed() {
-  "$S/voice/speak.sh" chime "$S/voice/chimes/bell.wav"
-  sleep 0.3
-  sed 's|.*/||; s|\.[a-z]*$||' "$PLAYED" | grep -vx bell | tr '\n' ' ' | sed 's/ $//' || true
+# Chimes start detached: wait until nothing from scripts/ runs any more (a
+# child not yet turned into speak.sh still has its parent's command line).
+settle() {
+  for _ in $(seq 1 200); do pgrep -f "$S/" >/dev/null || return 0; sleep 0.05; done
+  echo "(still running after 10 s) "
 }
+fresh() { settle; rm -rf "$VOICE/chimed"; : > "$PLAYED"; }
+# What played since `fresh`, by name.
+chimed() { settle; sed 's|.*/||; s|\.[a-z]*$||' "$PLAYED" | tr '\n' ' ' | sed 's/ $//'; }
 
 PERM='{hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: {command: "bun run migrate"}}'
 PERM_NOTE='{hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission"}'
 DONE_BASH='{hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: "bun run migrate"}, tool_response: {}}'
+DONE_OTHER='{hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: "bun test"}, tool_response: {}}'
 DONE_READ='{hook_event_name: "PostToolUse", tool_name: "Read", tool_input: {file_path: "/x/a.ts"}, tool_response: {}}'
 ASK='tool_name: "AskUserQuestion", tool_input: {questions: [{question: "Which layout?"}]}'
 STOP='{hook_event_name: "Stop", last_assistant_message: "All done."}'
@@ -107,10 +109,27 @@ is "parallel permission prompts share a chime" "$(chimed)" "double"
 echo "$(( $(date +%s) - 60 )) permission Bash" > "$VOICE/chimed/d2"
 hook permission-request.sh d2 "$PERM"
 is "a later prompt chimes though the first command still runs" "$(chimed)" "double double"
+hook tool-complete.sh d2 "$DONE_OTHER"; hook notification.sh d2 "$PERM_NOTE"
+is "another Bash command finishing is not the answer" "$(chimed)" "double double"
 hook tool-complete.sh d2 "$DONE_BASH"; hook notification.sh d2 "$PERM_NOTE"
 is "a prompt only the notification reports chimes" "$(chimed)" "double double double"
 hook prompt-submit.sh d2 '{hook_event_name: "UserPromptSubmit", prompt: "go on"}'
 [ ! -e "$VOICE/chimed/d2" ] && ok "a new prompt settles it" || bad "settle" "$(cat "$VOICE/chimed/d2")"
+
+# The same for claims that replace an old one, in one shell each for a tight race.
+fresh; mkdir -p "$VOICE/chimed"; won=""
+for i in 1 2 3 4 5 6 7 8; do
+  echo "$(( $(date +%s) - 60 )) permission Bash:1" > "$VOICE/chimed/old$i"
+  won="$won$( for _ in 1 2 3 4 5; do
+    ( . "$S/_helpers.sh"; . "$S/voice/lib.sh"; _ds_voice_chime_claim "old$i" permission Bash:2 0 && printf x ) &
+  done; wait )"
+done
+is "prompts at the same moment after an old one: one claim each" "$won" "xxxxxxxx"
+[ -z "$(find "$VOICE/chimed" -name '*.lock')" ] && ok "no lock is left behind" || bad "lock" "$(ls "$VOICE/chimed")"
+mkdir "$VOICE/chimed/old1.lock"; touch -d '5 minutes ago' "$VOICE/chimed/old1.lock"
+echo "1 permission Bash:1" > "$VOICE/chimed/old1"
+( . "$S/_helpers.sh"; . "$S/voice/lib.sh"; _ds_voice_chime_claim old1 permission Bash:2 0 || _ds_voice_chime_claim old1 permission Bash:2 0 ) \
+  && ok "a lock left by a killed hook clears itself" || bad "stale lock" "$(ls "$VOICE/chimed")"
 
 # 5. The event itself still reaches the server, whatever the chime state.
 reset_hits; fresh
@@ -121,9 +140,11 @@ is "events are sent as before" "$(events_of permission.request | wc -l | tr -d '
 "$S/voice/cli.sh" mute 10m >/dev/null; fresh
 hook permission-request.sh f1 "$PERM"
 [[ "$(cli test)" == Muted* ]] && ok "muted: test not played" || bad "test muted" "$(cli test)"
+"$S/voice/speak.sh" chime "$S/voice/chimes/ping.wav"
+is "muted: silent, also when already started" "$(chimed)" ""
 "$S/voice/cli.sh" unmute >/dev/null
-is "muted: silent" "$(chimed)" ""
 touch "$LOCK"; fresh; hook response-stop.sh f2 "$STOP"; is "screen locked: silent" "$(chimed)" ""
+cli test ping >/dev/null; is "screen locked: test and previews are silent too" "$(chimed)" ""
 "$S/voice/cli.sh" when-locked play >/dev/null; hook response-stop.sh f2 "$STOP"; is "when-locked play: chimes" "$(chimed)" "resolve"
 "$S/voice/cli.sh" when-locked quiet >/dev/null; rm -f "$LOCK"
 
@@ -135,17 +156,18 @@ fresh; hook elicitation.sh g1 '{hook_event_name: "Elicitation"}'; is "the chosen
 cli finished off >/dev/null; fresh; hook response-stop.sh g2 "$STOP"; hook permission-request.sh g2 "$PERM"
 is "one type off, the others stay" "$(chimed)" "double"
 cp "$S/voice/chimes/ping.wav" "$TMP/my sound.wav"
-(cd "$TMP" && cli finished my sound.wav >/dev/null); chimed >/dev/null   # its preview is over
+(cd "$TMP" && cli finished my sound.wav >/dev/null)
 is "own file, relative and with a space: full path stored" "$(jq -r .chime.finished "$CONF")" "$TMP/my sound.wav"
 fresh; hook response-stop.sh g3 "$STOP"; is "own file is played" "$(chimed)" "my sound"
+fresh; cli test "$TMP/my sound.wav" >/dev/null; is "test takes a path with a space" "$(chimed)" "my sound"
 rm "$TMP/my sound.wav"; fresh; hook response-stop.sh g3 "$STOP"; is "own file gone: the default" "$(chimed)" "resolve"
 grep -q "chime finished: cannot play" "$VOICE/voice.log" && ok "and logged" || bad "log" "$(cat "$VOICE/voice.log" 2>/dev/null)"
-cli finished default >/dev/null; chimed >/dev/null; is "default forgets the choice" "$(jq -c .chime.finished "$CONF")" null
+cli finished default >/dev/null; is "default forgets the choice" "$(jq -c .chime.finished "$CONF")" null
 before=$(cat "$CONF")
 for s in nope ../bell "$TMP" "$TMP/none.wav"; do cli failed "$s" >/dev/null && bad "sound '$s'" "accepted"; done
 cli loud >/dev/null && bad "unknown subcommand" "accepted"
 is "unknown sounds and subcommands are refused" "$(cat "$CONF")" "$before"
-fresh; out=$(cli test); sleep 2
+fresh; out=$(cli test)
 is "test plays every type in turn" "$(chimed)" "double marimba resolve fall"
 is "and names them" "$out" "Playing: permission (double), question (marimba), finished (resolve), failed (fall)."
 

@@ -246,8 +246,9 @@ claude plugin disable devscope@devscope                  # Disable
   `chime.<type>` is a name in `scripts/voice/chimes/`, a macOS system sound, an absolute path or `off`; unset means
   `_ds_voice_chime_default`, and so does a file that is gone. `chime.volume` is separate from `playback_volume`.
   Claude Code reports one prompt several times (AskUserQuestion: PreToolUse, PermissionRequest and a notification), so
-  `chimed/<session>` (`<epoch> <type> <tool>`, created with noclobber) is claimed first: a notification only chimes
-  when there is no claim, a question once until it is answered, permission prompts once per 3 s, by time and not until
+  `chimed/<session>` (`<epoch> <type> <call>`, created with noclobber, replaced under `<session>.lock`; `call` is the
+  tool plus a checksum of its input, since PermissionRequest has no `tool_use_id`) is claimed first: a notification
+  only chimes when there is no claim, a question once until it is answered, permission prompts once per 3 s, by time and not until
   answered because no hook fires on approval and a second prompt may come while the approved command still runs.
   aplay plays a non-WAV file as noise, so with aplay only WAV is accepted. Tests: `tests/chime/run.sh` (fake `paplay`).
 - **Speech queue** (`_ds_voice_with_lock`): every speaker (timer announcements, `speak.sh`

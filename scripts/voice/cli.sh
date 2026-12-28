@@ -214,7 +214,10 @@ chime_test() {  # [type|sound]
   local t sound file played=""
   local -a files=()
   if _ds_voice_muted; then echo "Muted for $(mute_left): not played. Unmute with '/devscope:mute off'."; return 0; fi
-  for t in ${1:-$DS_VOICE_CHIME_TYPES}; do
+  # One argument, which may be a path with spaces, else every type.
+  # shellcheck disable=SC2086
+  if [ -n "${1:-}" ]; then set -- "$1"; else set -- $DS_VOICE_CHIME_TYPES; fi
+  for t in "$@"; do
     sound=$t
     case " $DS_VOICE_CHIME_TYPES " in *" $t "*) sound=$(_ds_voice_chime_sound "$t") ;; esac
     if [ "$sound" = off ]; then played="$played${played:+, }$t (off)"; continue; fi
@@ -400,6 +403,8 @@ to_seconds() {
   case "$d" in *[!0-9]*) ;; *) d="${d}m" ;; esac
   while [ -n "$d" ]; do
     [[ "$d" =~ ^([0-9]+)(seconds|second|secs|sec|s|minutes|minute|mins|min|m|hours|hour|hrs|hr|h)(.*)$ ]] || return 1
+    # More digits than any accepted duration has would overflow below.
+    [ "${#BASH_REMATCH[1]}" -le 9 ] || return 1
     n=$((10#${BASH_REMATCH[1]})) u=${BASH_REMATCH[2]} d=${BASH_REMATCH[3]}
     case "$u" in s*) total=$((total + n)) ;; m*) total=$((total + n * 60)) ;; h*) total=$((total + n * 3600)) ;; esac
   done

@@ -75,6 +75,8 @@ case "${1:-}" in
     DS_VOICE_SPEAK_TIMEOUT=$DS_VOICE_CHIME_TIMEOUT
     VOLUME=$(_ds_voice_chime_volume)
     while [ $# -gt 0 ]; do
+      # Muted or locked since this was started.
+      if _ds_voice_muted || ! _ds_voice_can_play; then break; fi
       _ds_voice_play "$1" "$VOLUME" || _ds_voice_log "chime: $(_ds_voice_player || echo "no audio player") failed on $1"
       shift
       [ $# -eq 0 ] || sleep 0.4

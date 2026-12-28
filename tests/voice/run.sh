@@ -179,8 +179,8 @@ configure; reset; rm -f "$TL" "$VLOG"
 DS_VOICE_TIMELINE="$TL" DS_VOICE_TEST_SPEAK_SEC=4 DEVSCOPE_PRIVACY=private hook permission-request.sh s9c /work/cloud "$PERM"
 if wait_started; then
   "$S/voice/cli.sh" mute 10m >/dev/null
-  sleep 1.5
-  ! grep -q '^end' "$TL" && grep -q 'muted: announcement cut short' "$VLOG" \
+  sleep 4.5   # past where the speech would have ended by itself
+  ! grep -q '^end' "$TL" && [ "$(lines)" = 0 ] && grep -q 'muted: announcement cut short' "$VLOG" \
     && ok "mute mid-announcement: speech cut short" || bad "mute cut" "$(cat "$TL"; cat "$VLOG")"
 else bad "mute cut" "announcement never started"; fi
 out=$(echo "Hello there." | "$S/voice/cli.sh" say)
@@ -523,6 +523,7 @@ wait "$SPK" 2>/dev/null || true
 out=$("$S/voice/cli.sh" on); printf '%s' "$out" | grep -q "Voice announcer: on" && ok "cli on prints status" || bad "cli on" ""
 "$S/voice/cli.sh" mute 15m >/dev/null; [ "$(jq -r .mute_until "$CONF")" -gt $(( $(date +%s) + 890 )) ] && ok "cli mute 15m" || bad "mute" "$(cat "$CONF")"
 "$S/voice/cli.sh" mute soon >/dev/null && bad "bad duration" "accepted" || ok "cli rejects a bad duration"
+"$S/voice/cli.sh" mute 1152921504606846977h >/dev/null && bad "overflowing duration" "accepted" || ok "cli rejects a duration that would overflow"
 "$S/voice/cli.sh" mute 10081 >/dev/null && bad "bare minutes over 7 days" "accepted" || ok "cli rejects bare minutes over 7 days"
 for d in "1h30m:5400" "2 hours:7200" "90:5400" "10080:604800" "45s:45" "1H:3600"; do
   "$S/voice/cli.sh" mute "${d%%:*}" >/dev/null
