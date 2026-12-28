@@ -1,6 +1,6 @@
 ---
 allowed-tools: Bash(bash:*)
-description: Mute all DevScope voice for a while (announcements, auto voice, explanations); `off` unmutes
+description: Mute all DevScope sound for a while (announcements, auto voice, explanations, chimes); `off` unmutes
 argument-hint: "[30m|1h|1h30m|2h|off|status]"
 ---
 

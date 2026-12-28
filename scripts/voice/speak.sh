@@ -3,8 +3,11 @@
 # that queued it (both return at once). Waits its turn on the global speak
 # lock, so it never talks over the announcer or another session, and while it
 # holds the lock writes progress.json for the devscope-live mod's bar.
+# Chimes are the exception: they play at once, over speech if need be, since a
+# chime that waits for a long explanation to end says nothing any more.
 # Usage: speak.sh reply <session-id> <event-id>
 #        speak.sh say <job-file>
+#        speak.sh chime <sound-file>...
 set -uo pipefail
 VOICE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
@@ -67,5 +70,14 @@ case "${1:-}" in
     }
     _ds_voice_with_lock speak_job
     rm -f "$JOB" ;;
+  chime)
+    shift
+    DS_VOICE_SPEAK_TIMEOUT=$DS_VOICE_CHIME_TIMEOUT
+    VOLUME=$(_ds_voice_chime_volume)
+    while [ $# -gt 0 ]; do
+      _ds_voice_play "$1" "$VOLUME" || _ds_voice_log "chime: $(_ds_voice_player || echo "no audio player") failed on $1"
+      shift
+      [ $# -eq 0 ] || sleep 0.4
+    done ;;
 esac
 exit 0

@@ -217,7 +217,7 @@ Running several sessions, or working in another window? `/devscope:voice on` mak
 - **Natural voice, nothing to install.** Speech is voiced by your DevScope server. Which voices it offers is up to the server; the homelab offers **Chatterbox Turbo** (the default, on its GPU) and **Kokoro** (on its CPU, also the fallback when the GPU is busy). `/devscope:voice model` lists them, `/devscope:voice model kokoro` picks one for you, `model default` goes back to the server's choice.
 - **Local mode, for Macs.** `/devscope:voice model local` speaks with this computer's own voice instead (`say` on macOS), with no audio from the server. It uses your System voice, so to hear a Siri voice pick one in System Settings → Accessibility → Spoken Content → System voice. The DevScope server still writes the auto voice summaries; only the voice is local. `model chatterbox` (or another server voice) switches back. Speed with `/devscope:voice speed`, volume with `volume` in `voice.json` (how loud the server makes the speech) and `playback_volume` (how loud this computer plays it, without turning up its other sounds). `private` sessions, and any time the server can't be reached, use a local voice instead: [Piper](https://github.com/rhasspy/piper) if you ran `/devscope:voice setup` (Linux; `pipx install piper-tts` on macOS), otherwise the system voice (`say`, `spd-say`, `espeak`).
 
-Other commands: `off`, `mute 1h`, `unmute`, `test`, `status`, `finished on` (also announce finished turns after 2 min), `speed slow|normal|fast` (1.0×, 1.2× or 1.5×, for every voice; or any number from 0.5 to 2, e.g. `speed 1.35`), `stop` (end speech in progress). Settings live in `~/.config/devscope/voice.json`.
+Other commands: `off`, `mute 1h` (or `/devscope:mute 1h`; silences chimes too), `unmute`, `test`, `status`, `finished on` (also announce finished turns after 2 min), `speed slow|normal|fast` (1.0×, 1.2× or 1.5×, for every voice; or any number from 0.5 to 2, e.g. `speed 1.35`), `stop` (end speech in progress). Settings live in `~/.config/devscope/voice.json`.
 
 ### How detailed
 
@@ -254,6 +254,32 @@ Auto voice is a short spoken summary whenever Claude finishes a reply: the outco
 **It stays quiet on noise.** Turns you did not start yourself, such as a monitor expiring or a task notification, are only spoken when they bring news: finished work, a failure, or a new question. A reply that just repeats what the last summary told you is skipped too. Turns you started are still summarized, and failures are never skipped. Set `"auto_skip": false` in `voice.json` to hear every reply.
 
 `/devscope:voice status` shows both. The reply is sent to your DevScope server to summarize and is not stored; in `private` mode you only hear which project finished, voiced locally.
+
+### Chimes
+
+Prefer a sound to a voice? `/devscope:chime` plays a short chime the moment a session needs you or finishes, with a different one for each:
+
+| | When | Default sound |
+|---|---|---|
+| `permission` | Claude asks for your approval | `double`, the same note twice |
+| `question` | Claude asks you a question | `rise`, two notes up |
+| `finished` | Claude finishes its turn | `resolve`, a chord played upwards |
+| `failed` | a turn stops with an error | `fall`, two low notes down |
+
+It is **per session**, like auto voice: `/devscope:chime` turns it on or off for the session you type it in, and `/devscope:chime default on|off` is the setting for every other session (off unless you turn it on). The sounds you choose apply to all sessions:
+
+```
+/devscope:chime question marimba      # pick a sound, and hear it
+/devscope:chime finished off          # no chime for this one
+/devscope:chime failed ~/sounds/oh-no.wav
+/devscope:chime test                  # play all four
+/devscope:chime list                  # what is set, and what there is to choose from
+/devscope:chime volume 0.5            # 0.1 to 3, separate from the voice
+```
+
+Also included: `bell`, `knock`, `marimba` and `ping`. On a Mac, its system sounds work by name too (`Glass`, `Hero`, `Submarine`, ...).
+
+Chimes play at once, without the announcer's grace delay, and work with or without the voice features: with both, you hear the chime and then the voice. One prompt chimes once. They are played by the computer Claude Code runs on, so not over SSH, and nothing is sent to the server for them. `/devscope:mute` and a locked screen silence them.
 
 ### Explain it out loud
 
